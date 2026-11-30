@@ -22,7 +22,7 @@ concurrency:
 jobs:
   lint:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: fluence-4
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -35,7 +35,7 @@ jobs:
 
   test:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: fluence-4
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -60,7 +60,7 @@ jobs:
 
   envtest:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: fluence-4
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -78,7 +78,7 @@ jobs:
 
   tidy:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: fluence-4
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -110,7 +110,7 @@ jobs:
           fi
 
   vuln:
-    runs-on: ubuntu-latest
+    runs-on: fluence-4
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -121,7 +121,7 @@ jobs:
 
   build:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: fluence-8
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -135,7 +135,7 @@ jobs:
   ci-ok:
     if: always()
     needs: [lint, test, envtest, tidy, vuln, build]
-    runs-on: ubuntu-latest
+    runs-on: fluence-2-eco
     steps:
       - name: All checks passed
         run: |
