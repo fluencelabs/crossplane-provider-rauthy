@@ -20,16 +20,23 @@ import (
 // clientSchema returns the OpenAPI schema of the Client CRD's only version.
 func clientSchema(t *testing.T) *apiextensionsv1.JSONSchemaProps {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "package", "crds", "rauthy.fluence.dev_clients.yaml"))
+	return crdSchema(t, "rauthy.fluence.dev_clients.yaml")
+}
+
+// crdSchema returns the OpenAPI schema of the only version of the generated
+// CRD in file under package/crds.
+func crdSchema(t *testing.T, file string) *apiextensionsv1.JSONSchemaProps {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "package", "crds", file))
 	if err != nil {
-		t.Fatalf("read the Client CRD: %v", err)
+		t.Fatalf("read the CRD %s: %v", file, err)
 	}
 	var crd apiextensionsv1.CustomResourceDefinition
 	if err = yaml.Unmarshal(raw, &crd); err != nil {
-		t.Fatalf("parse the Client CRD: %v", err)
+		t.Fatalf("parse the CRD %s: %v", file, err)
 	}
 	if len(crd.Spec.Versions) != 1 {
-		t.Fatalf("the Client CRD has %d versions, want 1", len(crd.Spec.Versions))
+		t.Fatalf("the CRD %s has %d versions, want 1", file, len(crd.Spec.Versions))
 	}
 	return crd.Spec.Versions[0].Schema.OpenAPIV3Schema
 }

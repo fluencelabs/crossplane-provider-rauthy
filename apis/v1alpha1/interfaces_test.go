@@ -12,6 +12,8 @@ import (
 var (
 	_ resource.ModernManaged            = &v1alpha1.Client{}
 	_ resource.ManagedList              = &v1alpha1.ClientList{}
+	_ resource.ModernManaged            = &v1alpha1.PasswordPolicy{}
+	_ resource.ManagedList              = &v1alpha1.PasswordPolicyList{}
 	_ resource.ProviderConfig           = &v1alpha1.ClusterProviderConfig{}
 	_ resource.TypedProviderConfigUsage = &v1alpha1.ProviderConfigUsage{}
 	_ resource.ProviderConfigUsageList  = &v1alpha1.ProviderConfigUsageList{}

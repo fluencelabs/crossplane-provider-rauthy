@@ -44,8 +44,16 @@ var (
 	ClientGroupVersionKind = SchemeGroupVersion.WithKind(ClientKind)
 )
 
+// PasswordPolicy type metadata.
+var (
+	PasswordPolicyKind             = reflect.TypeFor[PasswordPolicy]().Name()
+	PasswordPolicyGroupKind        = schema.GroupKind{Group: Group, Kind: PasswordPolicyKind}.String()
+	PasswordPolicyGroupVersionKind = SchemeGroupVersion.WithKind(PasswordPolicyKind)
+)
+
 func init() {
 	SchemeBuilder.Register(&ClusterProviderConfig{}, &ClusterProviderConfigList{})
 	SchemeBuilder.Register(&ProviderConfigUsage{}, &ProviderConfigUsageList{})
 	SchemeBuilder.Register(&Client{}, &ClientList{})
+	SchemeBuilder.Register(&PasswordPolicy{}, &PasswordPolicyList{})
 }
