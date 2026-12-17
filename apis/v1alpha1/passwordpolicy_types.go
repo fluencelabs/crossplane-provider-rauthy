@@ -61,7 +61,10 @@ type PasswordPolicyParameters struct {
 	IncludeSpecial *int32 `json:"includeSpecial,omitempty"`
 
 	// ValidDays is how many days a password stays valid before the user must
-	// change it. Omitted means passwords never expire.
+	// change it. Rauthy stamps the expiry on a password when it is set, so the
+	// value applies to passwords set after the change: omitted means those do
+	// not expire. Changing the policy does not touch the expiry dates already
+	// stored with users' passwords; they stay until cleared separately.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=3650
@@ -107,7 +110,18 @@ type PasswordPolicyObservation struct {
 }
 
 // A PasswordPolicySpec defines the desired state of a PasswordPolicy.
+//
+// Set providerConfigRef to the dedicated ClusterProviderConfig whose API key
+// has the access group Secrets with the right Update. The inherited default,
+// the ClusterProviderConfig named default, is the one the Clients use; its key
+// lacks that right, so every write fails with 401 or 403.
+//
+// A PasswordPolicy has no connection details, so writeConnectionSecretToRef is
+// refused. The policy is only ever written, never read back, so
+// managementPolicies must allow Update, either by name or with "*".
 // +kubebuilder:validation:XValidation:rule="!has(self.providerConfigRef) || self.providerConfigRef.kind == 'ClusterProviderConfig'",message="providerConfigRef.kind must be ClusterProviderConfig: this provider has no namespaced ProviderConfig"
+// +kubebuilder:validation:XValidation:rule="!has(self.writeConnectionSecretToRef)",message="writeConnectionSecretToRef must not be set: a PasswordPolicy has no connection details"
+// +kubebuilder:validation:XValidation:rule="!has(self.managementPolicies) || self.managementPolicies.exists(p, p == 'Update' || p == '*')",message="managementPolicies must include Update or '*': a PasswordPolicy is only ever written"
 type PasswordPolicySpec struct {
 	xpv2.ManagedResourceSpec `json:",inline"`
 
@@ -143,12 +157,13 @@ type PasswordPolicyStatus struct {
 //
 // The API key needs the access group Secrets with the right Update. Give this
 // resource a dedicated key in its own ClusterProviderConfig rather than
-// widening the key the Clients use.
+// widening the key the Clients use, and always name that config in
+// providerConfigRef: the default one is the Clients'.
 // +kubebuilder:printcolumn:name="READY",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="SYNCED",type="string",JSONPath=".status.conditions[?(@.type=='Synced')].status"
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,categories={crossplane,managed,rauthy}
+// +kubebuilder:resource:scope=Namespaced,categories={crossplane,managed,rauthy}
 type PasswordPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
