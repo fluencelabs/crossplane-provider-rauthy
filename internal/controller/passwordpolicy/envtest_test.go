@@ -1,0 +1,227 @@
+//go:build envtest
+
+package passwordpolicy_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/ratelimiter"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	kube "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
+)
+
+// The test below runs the controller as Setup builds it against a real
+// kube-apiserver and etcd started by envtest, with the CRDs from package/crds
+// installed, and the fake Rauthy. Run it with `make test.envtest`.
+
+//nolint:gochecknoglobals // TestMain starts one API server for the whole package.
+var envCfg *rest.Config
+
+func TestMain(m *testing.M) {
+	logf.SetLogger(logr.Discard())
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "package", "crds")},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "start envtest (is KUBEBUILDER_ASSETS set? see `make test.envtest`): %v\n", err)
+		os.Exit(1)
+	}
+	envCfg = cfg
+	code := m.Run()
+	if err = env.Stop(); err != nil {
+		fmt.Fprintf(os.Stderr, "stop envtest: %v\n", err)
+	}
+	os.Exit(code)
+}
+
+// TestEnvPasswordPolicyLifecycle: the policy is written once and becomes
+// Ready, its usage is recorded in the provider's namespace, it is written
+// again after the resync, a second PasswordPolicy for the same Rauthy is
+// refused until the first is deleted, and deleting sends nothing to Rauthy.
+func TestEnvPasswordPolicyLifecycle(t *testing.T) {
+	ctx := t.Context()
+	const resync = 5 * time.Second
+	kc, err := kube.New(envCfg, kube.Options{Scheme: scheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeRauthy(t)
+	mustCreate(t, kc, &corev1.Namespace{Name: providerNamespace})
+	mustCreate(t, kc, apiKeySecret())
+	mustCreate(t, kc, providerConfig("default", f.srv.URL))
+	startManager(t, passwordpolicy.Options{Namespace: providerNamespace, Resync: resync})
+
+	first := envPolicy("first", 12)
+	mustCreate(t, kc, first)
+	eventually(t, "the first PasswordPolicy to become Ready", func() bool {
+		return condition(t, kc, first, xpv2.TypeReady).Status == corev1.ConditionTrue
+	})
+	if p := f.stored(); p == nil || p.LengthMin != 12 || p.ValidDays != nil {
+		t.Errorf("Rauthy holds %+v, want the spec", p)
+	}
+	got := get(t, kc, first)
+	if got.Status.Backend == "" || got.Status.AtProvider.AppliedHash == "" {
+		t.Errorf("status = %+v, want the write recorded", got.Status)
+	}
+	pcu := &v1alpha1.ProviderConfigUsage{}
+	key := kube.ObjectKey{Namespace: providerNamespace, Name: string(got.UID)}
+	if err = kc.Get(ctx, key, pcu); err != nil {
+		t.Errorf("get the ProviderConfigUsage in the provider's namespace: %v", err)
+	} else if o := pcu.GetOwnerReferences(); len(o) != 1 || o[0].UID != got.UID {
+		t.Errorf("ProviderConfigUsage owners = %+v, want the PasswordPolicy", o)
+	}
+
+	puts := f.count("PUT")
+	time.Sleep(2 * time.Second)
+	if n := f.count("PUT"); n != puts {
+		t.Errorf("%d PUTs while polling an up-to-date policy, want none", n-puts)
+	}
+	eventually(t, "the resync write", func() bool { return f.count("PUT") > puts })
+
+	second := envPolicy("second", 20)
+	mustCreate(t, kc, second)
+	eventually(t, "the second PasswordPolicy to be refused", func() bool {
+		c := condition(t, kc, second, xpv2.TypeSynced)
+		return c.Status == corev1.ConditionFalse && strings.Contains(c.Message, passwordpolicy.ErrSingleton.Error())
+	})
+	if p := f.stored(); p == nil || p.LengthMin != 12 {
+		t.Errorf("Rauthy holds %+v, want the first policy", p)
+	}
+
+	if err = kc.Delete(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first PasswordPolicy to be gone", func() bool { return get(t, kc, first) == nil })
+	poke(t, kc, second)
+	eventually(t, "the second PasswordPolicy to become Ready", func() bool {
+		return condition(t, kc, second, xpv2.TypeReady).Status == corev1.ConditionTrue
+	})
+	if p := f.stored(); p == nil || p.LengthMin != 20 {
+		t.Errorf("Rauthy holds %+v, want the second policy", p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if !strings.HasPrefix(c, "PUT ") {
+			t.Errorf("Rauthy saw %q, want only PUTs", c)
+		}
+	}
+}
+
+func envPolicy(name string, lengthMin int32) *v1alpha1.PasswordPolicy {
+	cr := newPolicy(name, 0)
+	cr.ObjectMeta = metav1.ObjectMeta{Name: name}
+	cr.Spec.ForProvider.LengthMin = lengthMin
+	return cr
+}
+
+func startManager(t *testing.T, po passwordpolicy.Options) {
+	t.Helper()
+	skip := true
+	mgr, err := ctrl.NewManager(envCfg, ctrl.Options{
+		Scheme:                 scheme(t),
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Controller:             config.Controller{SkipNameValidation: &skip},
+		Client:                 kube.Options{Cache: &kube.CacheOptions{DisableFor: []kube.Object{&corev1.Secret{}}}},
+	})
+	if err != nil {
+		t.Fatalf("build the manager: %v", err)
+	}
+	flags := &feature.Flags{}
+	flags.Enable(feature.EnableBetaManagementPolicies)
+	if err = passwordpolicy.Setup(mgr, controller.Options{
+		Logger:                  logging.NewNopLogger(),
+		MaxConcurrentReconciles: 2,
+		PollInterval:            time.Second,
+		GlobalRateLimiter:       ratelimiter.NewGlobal(10),
+		Features:                flags,
+	}, po); err != nil {
+		t.Fatalf("set up the controller: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if startErr := mgr.Start(ctx); startErr != nil {
+			t.Errorf("manager stopped: %v", startErr)
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	if !mgr.GetCache().WaitForCacheSync(ctx) {
+		t.Fatal("the manager's cache did not sync")
+	}
+}
+
+// get reads cr from the API server; nil once it is gone.
+func get(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy) *v1alpha1.PasswordPolicy {
+	t.Helper()
+	got := &v1alpha1.PasswordPolicy{}
+	if err := kc.Get(t.Context(), kube.ObjectKeyFromObject(cr), got); err != nil {
+		if kube.IgnoreNotFound(err) == nil {
+			return nil
+		}
+		t.Fatalf("get the PasswordPolicy: %v", err)
+	}
+	return got
+}
+
+func condition(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy, ct xpv2.ConditionType) xpv2.Condition {
+	t.Helper()
+	got := get(t, kc, cr)
+	if got == nil {
+		return xpv2.Condition{}
+	}
+	return got.GetCondition(ct)
+}
+
+// poke changes an annotation so the controller reconciles cr now rather than
+// after its error backoff.
+func poke(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy) {
+	t.Helper()
+	got := get(t, kc, cr)
+	a := got.GetAnnotations()
+	if a == nil {
+		a = map[string]string{}
+	}
+	a["test/poke"] = time.Now().String()
+	got.SetAnnotations(a)
+	if err := kc.Update(t.Context(), got); err != nil {
+		t.Fatalf("poke the PasswordPolicy: %v", err)
+	}
+}
+
+// eventually polls cond every 100ms for up to 30s.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

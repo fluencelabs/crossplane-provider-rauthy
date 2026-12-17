@@ -1,5 +1,6 @@
 // Package config reconciles ClusterProviderConfigs by accounting for their
-// usage, so a config cannot be deleted while a Client still uses it.
+// usage, so a config cannot be deleted while a managed resource still uses
+// it.
 package config
 
 import (
@@ -17,9 +18,10 @@ import (
 
 // Setup adds the ClusterProviderConfig controller.
 //
-// Every managed resource of this provider is namespaced, so every usage record
-// is a namespaced ProviderConfigUsage living beside the resource that created
-// it, even though the config it points at is cluster scoped.
+// Every usage record is a namespaced ProviderConfigUsage, even though the
+// config it points at is cluster scoped: a Client's lives beside the Client,
+// and a cluster-scoped PasswordPolicy's in the provider's namespace. The
+// usages of a cluster-scoped config are counted across all namespaces.
 func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := providerconfig.ControllerName(v1alpha1.ClusterProviderConfigGroupKind)
 

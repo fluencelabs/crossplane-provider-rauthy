@@ -1,0 +1,142 @@
+package passwordpolicy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	"github.com/fluencelabs/rauthy-go"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
+	kube "sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+)
+
+var (
+	errPoliciesNoUpdate = errors.New(
+		"lack Update: the policy cannot be read back from Rauthy, only written, so Update (or *) is required",
+	)
+	errConnectionSecret = errors.New(
+		"writeConnectionSecretToRef is not supported: a PasswordPolicy has no connection details; remove it",
+	)
+	errCreate = errors.New("a PasswordPolicy never creates: Rauthy always holds exactly one password policy")
+)
+
+// api is the part of the Rauthy client the controller uses. There is no read:
+// Rauthy refuses GET /password_policy to an API key.
+type api interface {
+	UpdatePasswordPolicy(ctx context.Context, req rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error)
+}
+
+// external writes one PasswordPolicy to Rauthy. The policy cannot be read, so
+// status.atProvider, the record of the last write, stands in for it: the
+// resource is up to date while that write is of the current spec to the
+// current backend and younger than resync.
+type external struct {
+	api     api
+	backend string
+	// config names the ClusterProviderConfig the resource uses.
+	config string
+	// reader reads PasswordPolicies and ClusterProviderConfigs from the API
+	// server, bypassing the cache, for the singleton guard.
+	reader kube.Reader
+	resync time.Duration
+	clock  clock.PassiveClock
+}
+
+// Observe reports the policy as existing until the resource is deleted: a
+// Rauthy instance always has one, so Create is never called and deletion
+// needs no call to Rauthy.
+func (e *external) Observe(_ context.Context, cr *v1alpha1.PasswordPolicy) (managed.ExternalObservation, error) {
+	if meta.WasDeleted(cr) {
+		return managed.ExternalObservation{}, nil
+	}
+	if err := checkSpec(cr); err != nil {
+		cr.SetConditions(xpv2.Unavailable())
+		return managed.ExternalObservation{}, err
+	}
+	want := request(&cr.Spec.ForProvider)
+	at := cr.Status.AtProvider
+	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt)
+	if upToDate {
+		cr.SetConditions(echoCondition(want, fromValues(at.Policy)))
+	} else {
+		// Unconfirmed until the write this reconcile makes next.
+		cr.SetConditions(xpv2.Unavailable())
+	}
+	return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: upToDate}, nil
+}
+
+// fresh tells whether a write made at t is younger than the resync interval.
+func (e *external) fresh(t *metav1.Time) bool {
+	if t == nil {
+		return false
+	}
+	age := e.clock.Since(t.Time)
+	return age >= 0 && age < e.resync
+}
+
+func (e *external) Create(context.Context, *v1alpha1.PasswordPolicy) (managed.ExternalCreation, error) {
+	return managed.ExternalCreation{}, errCreate
+}
+
+// Update replaces the policy in Rauthy with the whole spec and records the
+// write.
+func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (managed.ExternalUpdate, error) {
+	if err := e.checkSingleton(ctx, cr); err != nil {
+		return managed.ExternalUpdate{}, err
+	}
+	want := request(&cr.Spec.ForProvider)
+	got, err := e.api.UpdatePasswordPolicy(ctx, want)
+	if err != nil {
+		return managed.ExternalUpdate{}, fmt.Errorf("cannot write the Rauthy password policy: %w", err)
+	}
+	now := metav1.NewTime(e.clock.Now())
+	cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{
+		AppliedHash: appliedHash(e.backend, want),
+		AppliedAt:   &now,
+		Policy:      values(got),
+	}
+	cr.Status.Backend = e.backend
+	cr.SetConditions(echoCondition(want, *got))
+	return managed.ExternalUpdate{}, nil
+}
+
+// Delete leaves the policy in Rauthy as it is. Observe reports a deleted
+// resource as gone, so the reconciler does not even call it.
+func (e *external) Delete(context.Context, *v1alpha1.PasswordPolicy) (managed.ExternalDelete, error) {
+	return managed.ExternalDelete{}, nil
+}
+
+func (e *external) Disconnect(context.Context) error { return nil }
+
+// echoCondition is Available when Rauthy applied the policy that was sent,
+// and otherwise names the fields it applied differently.
+func echoCondition(want, got rauthy.PasswordPolicy) xpv2.Condition {
+	diff := differences(want, got)
+	if len(diff) == 0 {
+		return xpv2.Available()
+	}
+	return xpv2.Unavailable().WithMessage(fmt.Sprintf(
+		"Rauthy applied a policy that differs from the spec in %s; see status.atProvider.policy",
+		strings.Join(diff, ", ")))
+}
+
+// checkSpec refuses what this resource cannot honour.
+func checkSpec(cr *v1alpha1.PasswordPolicy) error {
+	if cr.GetWriteConnectionSecretToReference() != nil {
+		return errConnectionSecret
+	}
+	p := cr.GetManagementPolicies()
+	if !slices.Contains(p, xpv2.ManagementActionAll) && !slices.Contains(p, xpv2.ManagementActionUpdate) {
+		return fmt.Errorf("management policies %v: %w", p, errPoliciesNoUpdate)
+	}
+	return nil
+}

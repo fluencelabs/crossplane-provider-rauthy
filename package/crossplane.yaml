@@ -8,7 +8,9 @@ metadata:
     meta.crossplane.io/license: Apache-2.0
     meta.crossplane.io/description: |
       Manages OIDC clients in Rauthy. The provider only ever manages clients it
-      created itself and never adopts an existing one.
+      created itself and never adopts an existing one. It also writes the
+      password policy of a Rauthy instance, write-only: one PasswordPolicy per
+      instance, rewritten on a resync interval, left in place on delete.
 spec:
   crossplane:
     version: ">=v2.0.0"
