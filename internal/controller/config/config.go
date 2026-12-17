@@ -18,10 +18,9 @@ import (
 
 // Setup adds the ClusterProviderConfig controller.
 //
-// Every usage record is a namespaced ProviderConfigUsage, even though the
-// config it points at is cluster scoped: a Client's lives beside the Client,
-// and a cluster-scoped PasswordPolicy's in the provider's namespace. The
-// usages of a cluster-scoped config are counted across all namespaces.
+// Every managed resource of this provider is namespaced, so every usage record
+// is a namespaced ProviderConfigUsage living beside the resource that created
+// it, even though the config it points at is cluster scoped.
 func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := providerconfig.ControllerName(v1alpha1.ClusterProviderConfigGroupKind)
 

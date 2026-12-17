@@ -54,7 +54,6 @@ type flags struct {
 	enableChangeLogs         bool
 	changelogsSocketPath     string
 	passwordPolicyResync     time.Duration
-	namespace                string
 }
 
 func parseFlags() flags {
@@ -82,9 +81,6 @@ func parseFlags() flags {
 		"written again with an unchanged spec. Rauthy does not let an API key read the policy, so this rewrite "+
 		"is what undoes a change made in Rauthy.").
 		Default("1h").DurationVar(&f.passwordPolicyResync)
-	app.Flag("namespace", "The namespace the provider runs in, where cluster-scoped resources record their "+
-		"ProviderConfigUsage. Crossplane sets POD_NAMESPACE.").
-		Envar("POD_NAMESPACE").StringVar(&f.namespace)
 	kingpin.MustParse(app.Parse(os.Args[1:]))
 	if f.passwordPolicyResync <= 0 {
 		kingpin.Fatalf("--password-policy-resync must be positive, got %s", f.passwordPolicyResync)
@@ -109,7 +105,7 @@ func main() {
 	o := controllerOptions(f, log)
 
 	kingpin.FatalIfError(customresourcesgate.Setup(mgr, o), "Cannot set up the CRD gate controller")
-	pp := passwordpolicy.Options{Namespace: f.namespace, Resync: f.passwordPolicyResync}
+	pp := passwordpolicy.Options{Resync: f.passwordPolicyResync}
 	kingpin.FatalIfError(rauthycontroller.SetupGated(mgr, o, pp), "Cannot set up the Rauthy controllers")
 	kingpin.FatalIfError(mgr.Start(ctrl.SetupSignalHandler()), "Cannot start controller manager")
 }

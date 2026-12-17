@@ -309,3 +309,14 @@ func TestCreateRefused(t *testing.T) {
 		t.Errorf("%d PUTs, want none", n)
 	}
 }
+
+// TestConnectTracksUsage: Connect records the usage before it uses the
+// config.
+func TestConnectTracksUsage(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.connect(t, newPolicy("default", 0))
+	if n := h.usage.n.Load(); n != 1 {
+		t.Errorf("usage tracked %d times, want 1", n)
+	}
+}

@@ -30,9 +30,6 @@ const DefaultResync = time.Hour
 
 // Options configure the PasswordPolicy controller beyond controller.Options.
 type Options struct {
-	// Namespace is the provider's own namespace, where the usages of
-	// PasswordPolicies are recorded.
-	Namespace string
 	// Resync is how long a written policy is trusted before it is written
 	// again with an unchanged spec. Nothing else corrects a change made in
 	// Rauthy, which the provider cannot read.
@@ -57,7 +54,7 @@ func Setup(mgr ctrl.Manager, o controller.Options, po Options) error {
 		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](&Connector{
 			Kube:   mgr.GetClient(),
 			Reader: mgr.GetAPIReader(),
-			Usage:  NewUsageTracker(mgr.GetClient(), po.Namespace),
+			Usage:  resource.NewProviderConfigUsageTracker(mgr.GetClient(), &v1alpha1.ProviderConfigUsage{}),
 			Resync: po.Resync,
 		}),
 		managed.WithLogger(log),

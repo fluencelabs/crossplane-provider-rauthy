@@ -25,6 +25,7 @@ import (
 
 const (
 	providerNamespace = "crossplane-system"
+	policyNamespace   = "rauthy"
 	testResync        = time.Hour
 )
 
@@ -67,12 +68,12 @@ func apiKeySecret() *corev1.Secret {
 //nolint:gochecknoglobals // A fixed creation time orders the test objects.
 var epoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// newPolicy is a PasswordPolicy named name using the config "default",
-// created age before epoch.
+// newPolicy is a PasswordPolicy named name in policyNamespace using the
+// config "default", created age before epoch.
 func newPolicy(name string, age time.Duration, mods ...func(*v1alpha1.PasswordPolicy)) *v1alpha1.PasswordPolicy {
 	cr := &v1alpha1.PasswordPolicy{
+		Namespace:         policyNamespace,
 		Name:              name,
-		UID:               types.UID("uid-" + name),
 		CreationTimestamp: metav1.NewTime(epoch.Add(-age)),
 		Spec: v1alpha1.PasswordPolicySpec{
 			ManagedResourceSpec: xpv2.ManagedResourceSpec{
@@ -92,6 +93,7 @@ func newPolicy(name string, age time.Duration, mods ...func(*v1alpha1.PasswordPo
 	for _, m := range mods {
 		m(cr)
 	}
+	cr.UID = types.UID("uid-" + cr.Namespace + "-" + cr.Name)
 	return cr
 }
 

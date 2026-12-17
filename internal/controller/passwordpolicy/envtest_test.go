@@ -58,8 +58,8 @@ func TestMain(m *testing.M) {
 }
 
 // TestEnvPasswordPolicyLifecycle: the policy is written once and becomes
-// Ready, its usage is recorded in the provider's namespace, it is written
-// again after the resync, a second PasswordPolicy for the same Rauthy is
+// Ready, its usage is recorded beside it, it is written again after the
+// resync, a second PasswordPolicy for the same Rauthy in another namespace is
 // refused until the first is deleted, and deleting sends nothing to Rauthy.
 func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	ctx := t.Context()
@@ -69,12 +69,15 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFakeRauthy(t)
-	mustCreate(t, kc, &corev1.Namespace{Name: providerNamespace})
+	const otherNamespace = "elsewhere"
+	for _, ns := range []string{providerNamespace, policyNamespace, otherNamespace} {
+		mustCreate(t, kc, &corev1.Namespace{Name: ns})
+	}
 	mustCreate(t, kc, apiKeySecret())
 	mustCreate(t, kc, providerConfig("default", f.srv.URL))
-	startManager(t, passwordpolicy.Options{Namespace: providerNamespace, Resync: resync})
+	startManager(t, passwordpolicy.Options{Resync: resync})
 
-	first := envPolicy("first", 12)
+	first := envPolicy(policyNamespace, "first", 12)
 	mustCreate(t, kc, first)
 	eventually(t, "the first PasswordPolicy to become Ready", func() bool {
 		return condition(t, kc, first, xpv2.TypeReady).Status == corev1.ConditionTrue
@@ -87,9 +90,9 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 		t.Errorf("status = %+v, want the write recorded", got.Status)
 	}
 	pcu := &v1alpha1.ProviderConfigUsage{}
-	key := kube.ObjectKey{Namespace: providerNamespace, Name: string(got.UID)}
+	key := kube.ObjectKey{Namespace: policyNamespace, Name: string(got.UID)}
 	if err = kc.Get(ctx, key, pcu); err != nil {
-		t.Errorf("get the ProviderConfigUsage in the provider's namespace: %v", err)
+		t.Errorf("get the ProviderConfigUsage beside the PasswordPolicy: %v", err)
 	} else if o := pcu.GetOwnerReferences(); len(o) != 1 || o[0].UID != got.UID {
 		t.Errorf("ProviderConfigUsage owners = %+v, want the PasswordPolicy", o)
 	}
@@ -101,7 +104,7 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	}
 	eventually(t, "the resync write", func() bool { return f.count("PUT") > puts })
 
-	second := envPolicy("second", 20)
+	second := envPolicy(otherNamespace, "second", 20)
 	mustCreate(t, kc, second)
 	eventually(t, "the second PasswordPolicy to be refused", func() bool {
 		c := condition(t, kc, second, xpv2.TypeSynced)
@@ -131,9 +134,9 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	}
 }
 
-func envPolicy(name string, lengthMin int32) *v1alpha1.PasswordPolicy {
+func envPolicy(namespace, name string, lengthMin int32) *v1alpha1.PasswordPolicy {
 	cr := newPolicy(name, 0)
-	cr.ObjectMeta = metav1.ObjectMeta{Name: name}
+	cr.ObjectMeta = metav1.ObjectMeta{Namespace: namespace, Name: name}
 	cr.Spec.ForProvider.LengthMin = lengthMin
 	return cr
 }
