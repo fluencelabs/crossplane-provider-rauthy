@@ -201,10 +201,17 @@ func admitPasswordPolicy(t *testing.T, fp map[string]any) field.ErrorList {
 	if fp != nil {
 		spec["forProvider"] = fp
 	}
+	return admitPasswordPolicySpec(t, spec)
+}
+
+// admitPasswordPolicySpec validates a PasswordPolicy with the given spec
+// against its generated CRD schema on create.
+func admitPasswordPolicySpec(t *testing.T, spec map[string]any) field.ErrorList {
+	t.Helper()
 	obj := map[string]any{
 		"apiVersion": "rauthy.fluence.dev/v1alpha1",
 		"kind":       "PasswordPolicy",
-		"metadata":   map[string]any{"name": "rauthy"},
+		"metadata":   map[string]any{"name": "rauthy", "namespace": "rauthy"},
 		"spec":       spec,
 	}
 	return admitAgainst(t, crdSchema(t, "rauthy.fluence.dev_passwordpolicies.yaml"), obj, nil)
@@ -309,5 +316,46 @@ func TestCRDPasswordPolicyRequiresLengths(t *testing.T) {
 	}
 	if errs := admitPasswordPolicy(t, passwordPolicy(nil)); len(errs) != 0 {
 		t.Errorf("the minimal policy is rejected: %v", errs)
+	}
+}
+
+// A PasswordPolicy has no connection details, so a connection secret is
+// refused rather than left empty.
+func TestCRDPasswordPolicyRefusesConnectionSecret(t *testing.T) {
+	t.Parallel()
+	spec := map[string]any{
+		"forProvider":                passwordPolicy(nil),
+		"writeConnectionSecretToRef": map[string]any{"name": "policy"},
+	}
+	if errs := admitPasswordPolicySpec(t, spec); len(errs) == 0 {
+		t.Error("writeConnectionSecretToRef admitted, want rejected")
+	}
+}
+
+// The policy is only ever written, so management policies without Update
+// would leave the resource doing nothing.
+func TestCRDPasswordPolicyRequiresUpdate(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		policies   []any
+		wantErrors bool
+	}{
+		{"all", []any{"*"}, false},
+		{"update", []any{"Update"}, false},
+		{"observe and update", []any{"Observe", "Update"}, false},
+		{"everything but update", []any{"Observe", "Create", "Delete", "LateInitialize"}, true},
+		{"observe only", []any{"Observe"}, true},
+		{"empty", []any{}, true},
+	}
+	for _, c := range cases {
+		spec := map[string]any{"forProvider": passwordPolicy(nil), "managementPolicies": c.policies}
+		errs := admitPasswordPolicySpec(t, spec)
+		if got := len(errs) != 0; got != c.wantErrors {
+			t.Errorf("%s: errors %v, want rejected=%t", c.name, errs, c.wantErrors)
+		}
+	}
+	if errs := admitPasswordPolicySpec(t, map[string]any{"forProvider": passwordPolicy(nil)}); len(errs) != 0 {
+		t.Errorf("no managementPolicies: rejected %v", errs)
 	}
 }
