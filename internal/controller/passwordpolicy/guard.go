@@ -19,13 +19,16 @@ import (
 var ErrSingleton = errors.New("a Rauthy instance has one password policy, so only one PasswordPolicy may manage it")
 
 // checkSingleton refuses to write when another PasswordPolicy that is not
-// being deleted claims this Rauthy instance. Another resource claims it when
-// its status records the instance, or when it records none yet, would write
-// to this instance by its config, and is older than cr. The second rule
-// gives two new resources the same answer, whichever is reconciled first; it
-// does not apply once cr records the instance itself.
+// being deleted, in any namespace, claims this Rauthy instance. Another
+// resource claims it when its status records the instance and either cr does
+// not or the other one is older, or when it records none yet, would write to
+// this instance by its config, and is older than cr. Ordering by age gives
+// two resources the same answer whichever is reconciled first, so exactly one
+// of them keeps writing; the second rule does not apply once cr records the
+// instance itself.
 func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPolicy) error {
 	l := &v1alpha1.PasswordPolicyList{}
+	// No namespace: one PasswordPolicy per Rauthy instance, wherever it is.
 	if err := e.reader.List(ctx, l); err != nil {
 		return fmt.Errorf("cannot list PasswordPolicies: %w", err)
 	}
@@ -40,7 +43,7 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 		}
 		if claims {
 			return fmt.Errorf("PasswordPolicy %q already manages the password policy of this Rauthy instance; "+
-				"delete one of the two: %w", other.Name, ErrSingleton)
+				"delete one of the two: %w", other.Namespace+"/"+other.Name, ErrSingleton)
 		}
 	}
 	return nil
@@ -48,7 +51,14 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 
 func (e *external) claims(ctx context.Context, cr, other *v1alpha1.PasswordPolicy) (bool, error) {
 	if other.Status.Backend != "" {
-		return other.Status.Backend == e.backend, nil
+		if other.Status.Backend != e.backend {
+			return false, nil
+		}
+		if cr.Status.Backend == e.backend {
+			// Both record it: the older one keeps writing.
+			return precedes(other, cr), nil
+		}
+		return true, nil
 	}
 	if cr.Status.Backend == e.backend || !precedes(other, cr) {
 		return false, nil
@@ -66,7 +76,7 @@ func (e *external) claims(ctx context.Context, cr, other *v1alpha1.PasswordPolic
 			return false, nil // It cannot write either.
 		}
 		return false, fmt.Errorf("cannot get ClusterProviderConfig %q of PasswordPolicy %q: %w",
-			ref.Name, other.Name, err)
+			ref.Name, other.Namespace+"/"+other.Name, err)
 	}
 	return backendOf(pc.Spec.URL) == e.backend, nil
 }
@@ -86,11 +96,15 @@ func backendOf(url string) string {
 	return b
 }
 
-// precedes orders resources by age, then by name.
+// precedes orders resources by age, then by namespace and name, which
+// together are unique, so of two resources exactly one precedes the other.
 func precedes(a, b *v1alpha1.PasswordPolicy) bool {
 	ta, tb := a.GetCreationTimestamp(), b.GetCreationTimestamp()
 	if !ta.Equal(&tb) {
 		return ta.Before(&tb)
+	}
+	if a.Namespace != b.Namespace {
+		return a.Namespace < b.Namespace
 	}
 	return a.Name < b.Name
 }
