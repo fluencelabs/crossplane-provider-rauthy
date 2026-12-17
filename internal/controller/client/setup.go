@@ -4,12 +4,8 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
-	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
@@ -19,24 +15,19 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
-	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
-	"github.com/fluencelabs/rauthy-go"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
 // rauthyHTTPTimeout is also the request budget used when settling pending creates.
-const rauthyHTTPTimeout = 30 * time.Second
+const rauthyHTTPTimeout = rauthyconn.HTTPTimeout
 
 // Allow another request budget for Rauthy's queue after a caller times out.
 const creationQueueAllowance = rauthyHTTPTimeout
-
-var errNoProviderConfig = errors.New("no providerConfigRef set")
 
 // SetupGated adds the Client controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options) error {
@@ -114,9 +105,7 @@ func ReconcilerOptions(c *Connector) []managed.ReconcilerOption {
 }
 
 // UsageTracker records that a managed resource uses its provider config.
-type UsageTracker interface {
-	Track(ctx context.Context, mg resource.ModernManaged) error
-}
+type UsageTracker = rauthyconn.UsageTracker
 
 // Connector builds an external client from a Client's ClusterProviderConfig.
 type Connector struct {
@@ -146,57 +135,22 @@ func (c *Connector) Connect(
 	ctx context.Context,
 	cr *v1alpha1.Client,
 ) (managed.TypedExternalClient[*v1alpha1.Client], error) {
-	ref := cr.GetProviderConfigReference()
-	if ref == nil {
-		return nil, errNoProviderConfig
-	}
-	if ref.Kind != v1alpha1.ClusterProviderConfigKind {
-		return nil, fmt.Errorf(
-			"unsupported provider config kind %q: only %s is supported",
-			ref.Kind, v1alpha1.ClusterProviderConfigKind,
-		)
-	}
-
-	if err := c.Usage.Track(ctx, cr); err != nil {
-		return nil, fmt.Errorf("cannot track ClusterProviderConfig usage: %w", err)
-	}
-
-	pc := &v1alpha1.ClusterProviderConfig{}
-	if err := c.Kube.Get(ctx, types.NamespacedName{Name: ref.Name}, pc); err != nil {
-		return nil, fmt.Errorf("cannot get ClusterProviderConfig %q: %w", ref.Name, err)
-	}
-
 	reader, cache := c.Reader, kube.Reader(c.Kube)
 	if reader == nil {
 		reader, cache = c.Kube, nil
 	}
-	key, err := readAPIKey(ctx, reader, pc.Spec.Credentials)
-	if err != nil {
-		return nil, fmt.Errorf("cannot read the Rauthy API key: %w", err)
-	}
-
-	api, err := rauthy.New(pc.Spec.URL, strings.TrimSpace(string(key)),
-		// Reconcile retries must confirm ownership before every write.
-		rauthy.WithRetryPolicy(1, 0, 0),
-		rauthy.WithHTTPClient(&http.Client{
-			Timeout:       rauthyHTTPTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}))
-	if err != nil {
-		return nil, fmt.Errorf("cannot build the Rauthy client: %w", err)
-	}
-	backend, err := backendIdentity(api.BaseURL().Reveal())
+	conn, err := rauthyconn.Connect(ctx, c.Kube, reader, c.Usage, cr)
 	if err != nil {
 		return nil, err
 	}
 	e := newExternal(
-		api,
+		conn.API,
 		c.Kube.Status(),
 		reader,
 		cache,
-		issuerFor(pc.Spec.URL, pc.Spec.IssuerURL),
-		backend,
-		rauthy.NewSecret(strings.TrimSpace(string(key))),
+		issuerFor(conn.Config.Spec.URL, conn.Config.Spec.IssuerURL),
+		conn.Backend,
+		conn.Key,
 		&c.crd,
 	)
 	if c.Clock != nil {
@@ -206,19 +160,4 @@ func (c *Connector) Connect(
 		e.log = c.Logger
 	}
 	return e, nil
-}
-
-// readAPIKey reads the API key from its Secret through r, which must not be
-// the cached client: a cached read would start an informer over every Secret
-// in the cluster.
-func readAPIKey(ctx context.Context, r kube.Reader, creds v1alpha1.ProviderCredentials) ([]byte, error) {
-	if creds.Source != xpv2.CredentialsSourceSecret {
-		return nil, fmt.Errorf("unsupported credentials source %q: only Secret is supported", creds.Source)
-	}
-	sel := creds.SecretRef
-	s := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: sel.Namespace, Name: sel.Name}, s); err != nil {
-		return nil, fmt.Errorf("cannot get the credentials Secret: %w", err)
-	}
-	return s.Data[sel.Key], nil
 }
