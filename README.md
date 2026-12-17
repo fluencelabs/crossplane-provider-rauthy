@@ -3,14 +3,16 @@
 A Crossplane provider for [Rauthy](https://github.com/sebadob/rauthy), the
 OIDC provider. It manages Rauthy OIDC clients as Kubernetes resources and
 publishes each client's id, secret and issuer as a connection Secret in the
-application's namespace.
+application's namespace. It also writes the password policy of a Rauthy
+instance.
 
 The provider is written by hand on
 [crossplane-runtime](https://github.com/crossplane/crossplane-runtime) v2 and
 talks to Rauthy's admin API through
 [rauthy-go](https://github.com/fluencelabs/rauthy-go). It targets Crossplane
 v2: managed resources are namespaced, so a composite resource can compose a
-`Client` straight into the application's namespace.
+`Client` straight into the application's namespace, and a `PasswordPolicy`
+into the namespace it manages Rauthy from (for example `rauthy`).
 
 ## Known limits
 
@@ -164,19 +166,102 @@ annotation you added from a surviving object.
 
 ## Resources
 
-| Kind                    | Scope      | Purpose                                                   |
-| ----------------------- | ---------- | --------------------------------------------------------- |
-| `Client`                | Namespaced | An OIDC client in Rauthy.                                 |
-| `ClusterProviderConfig` | Cluster    | Where Rauthy is and which API key to use.                 |
-| `ProviderConfigUsage`   | Namespaced | Bookkeeping: which `Client` uses which config (internal). |
+| Kind                    | Scope      | Purpose                                                              |
+| ----------------------- | ---------- | -------------------------------------------------------------------- |
+| `Client`                | Namespaced | An OIDC client in Rauthy.                                            |
+| `PasswordPolicy`        | Namespaced | The password policy of a Rauthy instance, write-only (see below).    |
+| `ClusterProviderConfig` | Cluster    | Where Rauthy is and which API key to use.                            |
+| `ProviderConfigUsage`   | Namespaced | Bookkeeping: which managed resource uses which config (internal).    |
 
 All kinds are in the API group `rauthy.fluence.dev/v1alpha1`.
 
 There is deliberately no namespaced `ProviderConfig`: the Rauthy API key lives
 in one Secret in the provider's namespace, and application namespaces only
-reference the `ClusterProviderConfig` by name. A `Client` whose
+reference the `ClusterProviderConfig` by name. A managed resource whose
 `providerConfigRef.kind` is anything other than `ClusterProviderConfig` is
 rejected by the API server.
+
+A managed resource's `ProviderConfigUsage` lives beside it, in its namespace.
+
+## The password policy
+
+A Rauthy instance has exactly one password policy, and a `PasswordPolicy`
+manages it ([example](examples/passwordpolicy.yaml)). It is namespaced, so
+a composite resource can compose it; put it in the namespace Rauthy is
+managed from, such as `rauthy`. The resource is
+**write-only**: Rauthy 0.37.2 serves `GET /auth/v1/password_policy` only to a
+logged-in session, not to an API key, so the provider never reads the policy.
+It writes it with `PUT`, which replaces the whole policy: an omitted optional
+field in `forProvider` means no such requirement, not "keep what Rauthy
+holds".
+
+- **When it writes.** `status.atProvider` records the last write:
+  `appliedHash`, a hash of the Rauthy instance and the request body;
+  `appliedAt`; and `policy`, the policy Rauthy returned. The resource is up to
+  date while `appliedHash` matches the current spec and Rauthy instance and
+  `appliedAt` is younger than the resync interval
+  (`--password-policy-resync`, default `1h`). Otherwise the next reconcile
+  writes the whole policy again. A rewrite of the same policy changes nothing
+  in Rauthy beyond storing it again; it does not touch users' password
+  expiry.
+- **What a resync looks like.** The managed reconciler sees an expired write
+  as an out-of-date resource, so every resync goes through its update path:
+  Crossplane's managed resource metrics count it as drift, and the resource
+  gets a `Normal` `UpdatedExternalResource` event, once an hour with the
+  default interval. If a resync write fails (Rauthy unreachable), `Ready`
+  turns `False` until a write succeeds, while the policy last written stays in
+  effect in Rauthy.
+- **Password expiry.** Rauthy stamps a password's expiry from `validDays` when
+  the password is set. A changed `validDays`, or an omitted one, applies to
+  passwords set after the change (without `validDays` those do not expire);
+  the expiry dates already stored with users' passwords stay until they are
+  cleared separately.
+- **Provider config.** Always set `providerConfigRef` to the dedicated
+  `ClusterProviderConfig` (see [Install](#install)). Left out, it defaults to
+  `default`, the `Client`s' config, whose key lacks `Secrets: update`: every
+  write fails with 401 or 403.
+- **Changes made in Rauthy.** An edit in the Rauthy admin UI stays in effect
+  until the next write, which comes at most the resync interval plus the poll
+  interval (`--poll`) after the last one. Shorten `--password-policy-resync`
+  to undo such edits sooner.
+- **Ready.** `Ready` is `True` while the resource is up to date and Rauthy
+  returned the policy that was sent. If Rauthy applied something else, `Ready`
+  is `False` with a message naming the differing fields, and the policy is
+  sent again only at the next resync or when the spec or the Rauthy instance
+  changes.
+- **One per Rauthy instance.** `status.backend` records the Rauthy instance
+  (a hash of its URL, as for `Client` ownership). Before every write the
+  provider lists the `PasswordPolicy` objects in all namespaces and refuses to
+  write while another one that is not being deleted claims the same instance:
+  it records the instance while this one does not, or both record it and the
+  other is older, or it records none yet, would write to the same instance by
+  its config, and is older. Older means created earlier, then the earlier
+  namespace and name, so of two claimants exactly one keeps writing. The error
+  names the other object as `namespace/name`. Delete one of the two; deleting
+  the object that blocks a `PasswordPolicy` frees the instance for it at its
+  next reconcile.
+- **What the guard does not see.** The instance is identified by the config's
+  URL, so two `ClusterProviderConfig`s that reach the same Rauthy by different
+  URLs (the service name and its FQDN, or the service and an ingress) look
+  like two instances: a `PasswordPolicy` on each is not refused, and the two
+  overwrite each other's policy on every resync. Point every
+  `PasswordPolicy` config for one Rauthy at the same URL. The guard also sees
+  only `PasswordPolicy` objects in this cluster: another cluster, another
+  provider or a person writing the same Rauthy's policy is not detected
+  either.
+- **Moving to another Rauthy.** Pointing the config at another instance
+  writes the policy there at the next reconcile; the old instance keeps the
+  policy it has.
+- **Deleting** a `PasswordPolicy` leaves the policy in Rauthy as it is and
+  sends nothing to Rauthy; only the finalizer is removed.
+- **Management policies** must include `Update` (or `*`). The policy can only
+  be written, so an observe-only `PasswordPolicy` could never report
+  anything; the API server refuses other sets, and the provider refuses them
+  too with an error naming the missing action. `Create` and `Delete` are never
+  used.
+- **No connection details.** A `PasswordPolicy` publishes nothing; the API
+  server refuses one with `writeConnectionSecretToRef` set rather than
+  silently ignoring it, and so does the provider.
 
 ## The no-adoption rule
 
@@ -458,11 +543,38 @@ pointed. `issuerURL` is the issuer published to consumers; it defaults to
 discovery. This is only right when consumers reach Rauthy at
 the same address as the provider.
 
+Writing the password policy needs `Secrets: update` as well. Rather than
+widening the key the `Client`s use, give the `PasswordPolicy` a dedicated key
+with only `Secrets: update` in a `ClusterProviderConfig` of its own, for the
+same `url` ([example](examples/providerconfig-passwordpolicy.yaml)), and name
+it in every `PasswordPolicy`'s `providerConfigRef`:
+
+```yaml
+apiVersion: rauthy.fluence.dev/v1alpha1
+kind: ClusterProviderConfig
+metadata:
+  name: password-policy
+spec:
+  url: http://rauthy.rauthy.svc.cluster.local:8080
+  credentials:
+    source: Secret
+    secretRef:
+      namespace: crossplane-system
+      name: rauthy-password-policy-key
+      key: api-key
+```
+
+The provider takes one flag for the password policy, set through a
+`DeploymentRuntimeConfig`: `--password-policy-resync` (default `1h`), how long
+a written policy is trusted before it is written again.
+
 ## Examples
 
 See [`examples/`](examples): a `ClusterProviderConfig` with its Secret, a
-[confidential client](examples/client-confidential.yaml) and a
-[public client](examples/client-public.yaml).
+[confidential client](examples/client-confidential.yaml), a
+[public client](examples/client-public.yaml), and a
+[password policy](examples/passwordpolicy.yaml) with
+[its own config and key](examples/providerconfig-passwordpolicy.yaml).
 
 ```yaml
 apiVersion: rauthy.fluence.dev/v1alpha1
@@ -664,7 +776,9 @@ in-memory fake that reproduces these observations.
 - Removing `client_secret` from an existing connection Secret when a client
   switches from confidential to public: the stale key stays until the Secret is
   recreated.
-- Any Rauthy resource other than OIDC clients.
+- Any Rauthy resource other than OIDC clients and the password policy.
+- Reading the password policy back from Rauthy (an API key cannot; see
+  [the password policy](#the-password-policy)).
 
 ## Development
 
@@ -691,14 +805,17 @@ own updates of the object.
 `make test.envtest` runs the controller against a real kube-apiserver and etcd
 started by controller-runtime's envtest (binaries fetched by `setup-envtest`
 for the Kubernetes version pinned in the `Makefile`), with the CRDs from
-`package/crds` installed and the same fake Rauthy. It checks what a fake API
+`package/crds` installed and the same fake Rauthy (a fake of the password
+policy endpoint for the `PasswordPolicy`). It checks what a fake API
 server cannot: pruning of `null` and survival of `[]` in the optional lists,
 the CRD's admission rules, ownership recorded through the status subresource
 (and found pruned under a CRD that lacks it), the field index on
 `status.ownership.clientID` in a real cache, resourceVersion conflicts after
 the status patch, and the controller as `Setup` builds it, from create to
-delete. These tests are built only with the `envtest` tag, so `make test`
-does not need the binaries.
+delete. For the `PasswordPolicy` they check the write, the resync, the usage
+beside it, the refusal of a second policy for the same Rauthy in another
+namespace and a deletion that sends nothing. These tests are built only with the
+`envtest` tag, so `make test` does not need the binaries.
 
 The upstream provider template's `build` submodule is not used; the plain
 `Makefile` above covers what this provider needs.

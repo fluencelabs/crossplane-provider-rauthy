@@ -1,0 +1,126 @@
+package passwordpolicy_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fluencelabs/rauthy-go"
+)
+
+const (
+	policyPath = "/auth/v1/password_policy"
+	testKey    = "crossplane$abc123"
+)
+
+// policyFields are the keys of the PUT body. Every write must carry all of
+// them, null for no requirement: Rauthy replaces the whole policy.
+func policyFields() []string {
+	return []string{
+		"length_min", "length_max", "include_lower_case", "include_upper_case",
+		"include_digits", "include_special", "valid_days", "not_recently_used",
+	}
+}
+
+// fakeRauthy serves the password policy endpoint as Rauthy 0.37.2 does to an
+// API key: PUT replaces the policy and returns it, GET is refused with 401.
+// It serves the endpoint under any path prefix, so two configs can point at
+// two instances of one server.
+type fakeRauthy struct {
+	srv *httptest.Server
+
+	mu sync.Mutex
+	// calls are the requests for the policy, by method and path. Requests
+	// for other paths are answered 404 and not recorded: in envtest another
+	// package's controller may still reach a port this server reuses.
+	calls  []string
+	bodies []map[string]json.RawMessage
+	policy *rauthy.PasswordPolicy
+	// echo, when set, turns the stored policy into the one the PUT returns.
+	echo func(rauthy.PasswordPolicy) rauthy.PasswordPolicy
+}
+
+// newFakeRauthy starts the fake. The test fails if any GET reaches it.
+func newFakeRauthy(t *testing.T) *fakeRauthy {
+	t.Helper()
+	f := &fakeRauthy{}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(func() {
+		f.srv.Close()
+		if n := f.count(http.MethodGet); n != 0 {
+			t.Errorf("%d GET requests reached Rauthy, want none: it refuses them to an API key: %v", n, f.calls)
+		}
+	})
+	return f
+}
+
+func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasSuffix(r.URL.Path, policyPath) {
+		http.NotFound(w, r)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	switch {
+	case r.Header.Get("Authorization") != "API-Key "+testKey, r.Method == http.MethodGet:
+		w.WriteHeader(http.StatusUnauthorized)
+	case r.Method == http.MethodPut:
+		f.put(w, r)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (f *fakeRauthy) put(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var fields map[string]json.RawMessage
+	var p rauthy.PasswordPolicy
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &p) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.bodies = append(f.bodies, fields)
+	if f.echo != nil {
+		p = f.echo(p)
+	}
+	f.policy = &p
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(p)
+}
+
+func (f *fakeRauthy) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, method+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// lastBody is the body of the last PUT, by key.
+func (f *fakeRauthy) lastBody() map[string]json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.bodies) == 0 {
+		return nil
+	}
+	return f.bodies[len(f.bodies)-1]
+}
+
+func (f *fakeRauthy) stored() *rauthy.PasswordPolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy
+}

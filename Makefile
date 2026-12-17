@@ -31,7 +31,7 @@ ENVTEST_DIR ?= $(OUTPUT)/envtest
 test.envtest:
 	assets="$$(go run $(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(ENVTEST_DIR) -p path)" && \
 		KUBEBUILDER_ASSETS="$$(cd "$$assets" && pwd)" \
-		go test -tags envtest ./internal/controller/client/ -race -count=1 -run '^TestEnv'
+		go test -tags envtest ./internal/controller/... -race -count=1 -run '^TestEnv'
 
 lint:
 	golangci-lint run
