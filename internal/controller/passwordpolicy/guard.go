@@ -83,8 +83,11 @@ func (e *external) refuse(cr, other *v1alpha1.PasswordPolicy, msg string, err er
 }
 
 // reasonOf is the API server's reason for err or, when it gave none, a class
-// of failure that names no object: Timeout, Canceled or Unknown. err itself
-// names the config, so it is not shown.
+// of failure that names no object: Timeout, Canceled or Unknown. A Status
+// with an empty reason gave none: StatusReasonUnknown is the empty reason.
+// Timeout covers both the provider's own deadline and the API server's
+// Timeout reason; the provider's log tells them apart. err itself names the
+// config, so it is not shown.
 func reasonOf(err error) string {
 	if r := kerrors.ReasonForError(err); r != metav1.StatusReasonUnknown {
 		return string(r)
