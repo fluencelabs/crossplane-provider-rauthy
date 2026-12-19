@@ -249,7 +249,10 @@ holds".
   may write once before the guard settles on one writer. The
   refusal does not name the other object; only the provider's log does, under
   `recorded-by`. Delete one of the two; deleting the object that blocks a
-  `PasswordPolicy` frees the instance for it at its next reconcile.
+  `PasswordPolicy` frees the instance for it at its next reconcile. If the
+  other object's config cannot be read, the write is refused and retried with
+  an "unknown" error that gives only the API reason (or `Timeout`, `Canceled`
+  or `Unknown`); the provider's log names the cause under `error`.
 - **What the guard does not see.** The instance is identified by the config's
   URL, so two `ClusterProviderConfig`s that reach the same Rauthy by different
   URLs (the service name and its FQDN, or the service and an ingress) look
