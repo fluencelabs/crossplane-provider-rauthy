@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -212,21 +213,38 @@ func TestRepeatedWriteIsIdentical(t *testing.T) {
 	}
 }
 
-// TestManagementPolicies: only sets with Update can work, since the policy
-// can only be written.
+// TestManagementPolicies: Observe admits exactly the sets the CRD admits:
+// [*] or [] (pause), or Observe and Update with any of Create and
+// LateInitialize, and Delete only with Create.
 func TestManagementPolicies(t *testing.T) {
 	t.Parallel()
+	const (
+		all = xpv2.ManagementActionAll
+		o   = xpv2.ManagementActionObserve
+		u   = xpv2.ManagementActionUpdate
+		c   = xpv2.ManagementActionCreate
+		li  = xpv2.ManagementActionLateInitialize
+		d   = xpv2.ManagementActionDelete
+	)
 	cases := map[string]struct {
 		policies xpv2.ManagementPolicies
 		ok       bool
 	}{
-		"all":            {xpv2.ManagementPolicies{xpv2.ManagementActionAll}, true},
-		"observe+update": {xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}, true},
-		"observe only":   {xpv2.ManagementPolicies{xpv2.ManagementActionObserve}, false},
-		"everything but update": {xpv2.ManagementPolicies{
-			xpv2.ManagementActionObserve, xpv2.ManagementActionCreate, xpv2.ManagementActionDelete,
-			xpv2.ManagementActionLateInitialize,
-		}, false},
+		"all":                            {xpv2.ManagementPolicies{all}, true},
+		"all twice":                      {xpv2.ManagementPolicies{all, all}, true},
+		"none, paused":                   {xpv2.ManagementPolicies{}, true},
+		"observe+update":                 {xpv2.ManagementPolicies{o, u}, true},
+		"update+observe":                 {xpv2.ManagementPolicies{u, o}, true},
+		"observe+update+create":          {xpv2.ManagementPolicies{o, u, c}, true},
+		"observe+update+lateinit":        {xpv2.ManagementPolicies{o, u, li}, true},
+		"observe+update+create+delete":   {xpv2.ManagementPolicies{o, u, c, d}, true},
+		"all but all":                    {xpv2.ManagementPolicies{o, u, c, li, d}, true},
+		"observe only":                   {xpv2.ManagementPolicies{o}, false},
+		"update only":                    {xpv2.ManagementPolicies{u}, false},
+		"everything but update":          {xpv2.ManagementPolicies{o, c, d, li}, false},
+		"observe+update+delete":          {xpv2.ManagementPolicies{o, u, d}, false},
+		"observe+update+lateinit+delete": {xpv2.ManagementPolicies{o, u, li, d}, false},
+		"all+observe":                    {xpv2.ManagementPolicies{all, o}, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -240,12 +258,40 @@ func TestManagementPolicies(t *testing.T) {
 				t.Fatalf("Observe error = %v, want refused %t", err, !tc.ok)
 			}
 			if !tc.ok {
-				if !strings.Contains(err.Error(), "lack Update") {
-					t.Errorf("error = %v, want it to name the missing Update", err)
+				if !strings.Contains(err.Error(), "are not supported") {
+					t.Errorf("error = %v, want it to say the policies are not supported", err)
 				}
 				if c := ready(cr); c.Status != corev1.ConditionFalse {
 					t.Errorf("Ready = %v, want False", c)
 				}
+			}
+		})
+	}
+}
+
+// TestUpdateFailureKeepsTheRecord: a PUT that Rauthy refuses fails Update,
+// leaves the record of the earlier write as it was, and leaves the resource
+// due for another write.
+func TestUpdateFailureKeepsTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			cr := newPolicy("default", 0)
+			h.mustUpdate(t, cr)
+			before := cr.Status.AtProvider.DeepCopy()
+
+			cr.Spec.ForProvider.ValidDays = new(int32(30))
+			h.f.failPut = status
+			if err := h.update(t, cr); err == nil {
+				t.Fatal("Update succeeded, want the refused PUT reported")
+			}
+			if !reflect.DeepEqual(&cr.Status.AtProvider, before) {
+				t.Errorf("atProvider = %+v, want the earlier write %+v", cr.Status.AtProvider, *before)
+			}
+			if o := h.observe(t, cr); o.ResourceUpToDate {
+				t.Error("Observe reports up to date after a failed write")
 			}
 		})
 	}
@@ -310,8 +356,7 @@ func TestCreateRefused(t *testing.T) {
 	}
 }
 
-// TestConnectTracksUsage: Connect records the usage before it uses the
-// config.
+// TestConnectTracksUsage: Connect records the usage once.
 func TestConnectTracksUsage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

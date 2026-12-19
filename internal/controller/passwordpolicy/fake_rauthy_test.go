@@ -42,6 +42,8 @@ type fakeRauthy struct {
 	policy *rauthy.PasswordPolicy
 	// echo, when set, turns the stored policy into the one the PUT returns.
 	echo func(rauthy.PasswordPolicy) rauthy.PasswordPolicy
+	// failPut, when set, is the status every PUT is answered with instead.
+	failPut int
 }
 
 // newFakeRauthy starts the fake. The test fails if any GET reaches it.
@@ -69,6 +71,8 @@ func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Header.Get("Authorization") != "API-Key "+testKey, r.Method == http.MethodGet:
 		w.WriteHeader(http.StatusUnauthorized)
+	case r.Method == http.MethodPut && f.failPut != 0:
+		w.WriteHeader(f.failPut)
 	case r.Method == http.MethodPut:
 		f.put(w, r)
 	default:

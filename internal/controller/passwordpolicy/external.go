@@ -20,8 +20,9 @@ import (
 )
 
 var (
-	errPoliciesNoUpdate = errors.New(
-		"lack Update: the policy cannot be read back from Rauthy, only written, so Update (or *) is required",
+	errPolicies = errors.New(
+		"are not supported: use [*], or Observe and Update with any of Create, LateInitialize and Delete " +
+			"(Delete only with Create), or [] to pause; the policy cannot be read back from Rauthy, only written",
 	)
 	errConnectionSecret = errors.New(
 		"writeConnectionSecretToRef is not supported: a PasswordPolicy has no connection details; remove it",
@@ -129,14 +130,31 @@ func echoCondition(want, got rauthy.PasswordPolicy) xpv2.Condition {
 		strings.Join(diff, ", ")))
 }
 
-// checkSpec refuses what this resource cannot honour.
+// checkSpec refuses what this resource cannot honour. It admits the same
+// management policies as the CRD: every policy is * (none pauses), or there
+// is no *, Observe and Update are both present, and Delete comes only with
+// Create. Those are the sets crossplane-runtime supports that write.
 func checkSpec(cr *v1alpha1.PasswordPolicy) error {
 	if cr.GetWriteConnectionSecretToReference() != nil {
 		return errConnectionSecret
 	}
 	p := cr.GetManagementPolicies()
-	if !slices.Contains(p, xpv2.ManagementActionAll) && !slices.Contains(p, xpv2.ManagementActionUpdate) {
-		return fmt.Errorf("management policies %v: %w", p, errPoliciesNoUpdate)
+	if !supportedPolicies(p) {
+		return fmt.Errorf("management policies %v %w", p, errPolicies)
 	}
 	return nil
+}
+
+func supportedPolicies(p xpv2.ManagementPolicies) bool {
+	all := true
+	for _, a := range p {
+		all = all && a == xpv2.ManagementActionAll
+	}
+	if all {
+		return true
+	}
+	return !slices.Contains(p, xpv2.ManagementActionAll) &&
+		slices.Contains(p, xpv2.ManagementActionObserve) &&
+		slices.Contains(p, xpv2.ManagementActionUpdate) &&
+		(!slices.Contains(p, xpv2.ManagementActionDelete) || slices.Contains(p, xpv2.ManagementActionCreate))
 }
