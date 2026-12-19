@@ -44,8 +44,6 @@ type api interface {
 type external struct {
 	api     api
 	backend string
-	// config names the ClusterProviderConfig the resource uses.
-	config string
 	// reader reads PasswordPolicies and ClusterProviderConfigs from the API
 	// server, bypassing the cache, for the singleton guard.
 	reader kube.Reader

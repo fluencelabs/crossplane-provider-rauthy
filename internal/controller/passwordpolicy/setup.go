@@ -111,7 +111,7 @@ func (c *Connector) Connect(
 	ctx context.Context,
 	cr *v1alpha1.PasswordPolicy,
 ) (managed.TypedExternalClient[*v1alpha1.PasswordPolicy], error) {
-	e := &external{reader: c.Reader, resync: c.Resync, clock: c.Clock, log: c.Logger}
+	e := &external{reader: c.Reader, namespace: c.Namespace, resync: c.Resync, clock: c.Clock, log: c.Logger}
 	if e.reader == nil {
 		e.reader = c.Kube
 	}
@@ -131,13 +131,12 @@ func (c *Connector) Connect(
 		return nil, fmt.Errorf("namespace %q: %w; only the namespace named by --password-policy-namespace may hold one",
 			cr.GetNamespace(), ErrNamespace)
 	}
-	e.namespace = c.Namespace
 	// The config comes through the same uncached reader as the configs the
 	// singleton guard compares it with.
 	conn, err := rauthyconn.Connect(ctx, e.reader, e.reader, c.Usage, cr)
 	if err != nil {
 		return nil, err
 	}
-	e.api, e.backend, e.config = conn.API, conn.Backend, conn.Config.Name
+	e.api, e.backend = conn.API, conn.Backend
 	return e, nil
 }

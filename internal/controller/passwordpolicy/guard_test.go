@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -17,13 +19,15 @@ import (
 )
 
 // guardCase is another PasswordPolicy beside the one being written, "mine"
-// in policyNamespace created at epoch, and whether mine is refused.
+// in policyNamespace created at epoch, and the error that refuses mine, if
+// any, with what that error must say.
 type guardCase struct {
 	other   *v1alpha1.PasswordPolicy
 	setup   func(h *harness, other *v1alpha1.PasswordPolicy)
 	mine    func(h *harness, cr *v1alpha1.PasswordPolicy)
 	deleted bool
-	refused bool
+	refused error
+	says    string
 }
 
 // TestSingletonGuard: a PasswordPolicy does not write while another one
@@ -43,7 +47,11 @@ func TestSingletonGuard(t *testing.T) {
 		}
 	}
 	cases := map[string]guardCase{
-		"newer, records this backend": {other: newPolicy("rival", -hour), setup: recorded, refused: true},
+		"newer, records this backend": {
+			other:   newPolicy("rival", -hour),
+			setup:   recorded,
+			refused: passwordpolicy.ErrSingleton,
+		},
 		"older, records another backend": {
 			other: newPolicy("rival", hour),
 			setup: func(_ *harness, other *v1alpha1.PasswordPolicy) { other.Status.Backend = "sha256:elsewhere" },
@@ -59,11 +67,11 @@ func TestSingletonGuard(t *testing.T) {
 			deleted: true,
 		},
 		"older, both record this backend": {
-			other: newPolicy("rival", hour), setup: recorded, mine: recorded, refused: true,
+			other: newPolicy("rival", hour), setup: recorded, mine: recorded, refused: passwordpolicy.ErrSingleton,
 		},
 		"newer, both record this backend": {other: newPolicy("rival", -hour), setup: recorded, mine: recorded},
 		"same age, earlier name, both record this backend": {
-			other: newPolicy("a-rival", 0), setup: recorded, mine: recorded, refused: true,
+			other: newPolicy("a-rival", 0), setup: recorded, mine: recorded, refused: passwordpolicy.ErrSingleton,
 		},
 		"same age, later name, both record this backend": {
 			other: newPolicy("z-rival", 0), setup: recorded, mine: recorded,
@@ -72,7 +80,7 @@ func TestSingletonGuard(t *testing.T) {
 			other: newPolicy("rival", hour), setup: movedTo("elsewhere", "/elsewhere"),
 		},
 		"older, records this backend, moved to a twin config of this instance": {
-			other: newPolicy("rival", hour), setup: movedTo("twin", "/auth/v1/"), refused: true,
+			other: newPolicy("rival", hour), setup: movedTo("twin", "/auth/v1/"), refused: passwordpolicy.ErrSingleton,
 		},
 		"older, records this backend, its config deleted": {
 			other: newPolicy("rival", hour), setup: movedTo("missing", ""),
@@ -85,12 +93,28 @@ func TestSingletonGuard(t *testing.T) {
 					ctx context.Context, c kube.WithWatch, key kube.ObjectKey, obj kube.Object, opts ...kube.GetOption,
 				) error {
 					if key.Name == "broken" {
-						return errors.New("etcd is down")
+						return kerrors.NewServiceUnavailable("etcd is down")
 					}
 					return c.Get(ctx, key, obj, opts...)
 				}})
 			},
-			refused: true,
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    string(metav1.StatusReasonServiceUnavailable),
+		},
+		"older, records this backend, its config URL unusable": {
+			other: newPolicy("rival", hour),
+			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
+				recorded(h, other)
+				mustCreate(t, h.kube, providerConfig("ftp", "ftp://"+strings.TrimPrefix(h.f.srv.URL, "http://")))
+				other.Spec.ProviderConfigReference.Name = "ftp"
+			},
+		},
+		"older, records this backend, refers to a namespaced config": {
+			other: newPolicy("rival", hour),
+			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
+				recorded(h, other)
+				other.Spec.ProviderConfigReference.Kind = "ProviderConfig"
+			},
 		},
 		"older, another namespace, records this backend": {
 			other: newPolicy("rival", hour, func(cr *v1alpha1.PasswordPolicy) { cr.Namespace = "elsewhere" }),
@@ -124,13 +148,20 @@ func checkGuard(t *testing.T, tc guardCase) {
 	}
 	err := h.update(t, cr)
 	puts := h.f.count(http.MethodPut)
-	if !tc.refused {
+	if tc.refused == nil {
 		if err != nil || puts != 1 {
 			t.Fatalf("Update = %v with %d PUTs, want one write", err, puts)
 		}
 		return
 	}
-	wantErr(t, err, passwordpolicy.ErrSingleton)
+	wantErr(t, err, tc.refused)
+	// Not knowing is not the same as knowing another resource manages it.
+	if !errors.Is(tc.refused, passwordpolicy.ErrSingleton) && errors.Is(err, passwordpolicy.ErrSingleton) {
+		t.Errorf("error %q claims another PasswordPolicy manages the instance", err)
+	}
+	if !strings.Contains(err.Error(), tc.says) {
+		t.Errorf("error %q does not say %q", err, tc.says)
+	}
 	if puts != 0 {
 		t.Errorf("%d PUTs, want none", puts)
 	}
@@ -161,6 +192,26 @@ func TestSingletonGuardListFails(t *testing.T) {
 	}
 	if n := h.f.count(http.MethodPut); n != 0 {
 		t.Errorf("%d PUTs, want none", n)
+	}
+}
+
+// TestSingletonGuardWithoutNamespace: a guard that knows no allowed
+// namespace refuses to write rather than look in every namespace.
+func TestSingletonGuardWithoutNamespace(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	lists := 0
+	r := interceptor.NewClient(h.kube, interceptor.Funcs{List: func(
+		ctx context.Context, c kube.WithWatch, l kube.ObjectList, opts ...kube.ListOption,
+	) error {
+		lists++
+		return c.List(ctx, l, opts...)
+	}})
+	if err := passwordpolicy.CheckSingleton(t.Context(), r, "", newPolicy("mine", 0)); err == nil {
+		t.Error("CheckSingleton without a namespace = nil, want an error")
+	}
+	if lists != 0 {
+		t.Errorf("%d lists, want none", lists)
 	}
 }
 
