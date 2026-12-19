@@ -187,8 +187,11 @@ A managed resource's `ProviderConfigUsage` lives beside it, in its namespace.
 
 A Rauthy instance has exactly one password policy, and a `PasswordPolicy`
 manages it ([example](examples/passwordpolicy.yaml)). It is namespaced, so
-a composite resource can compose it; put it in the namespace Rauthy is
-managed from, such as `rauthy`. The resource is
+a composite resource can compose it, but the provider writes only the
+`PasswordPolicy` objects in the one namespace named by
+`--password-policy-namespace`, such as `rauthy` (see
+[Who may write the password policy](#who-may-write-the-password-policy)).
+The resource is
 **write-only**: Rauthy 0.37.2 serves `GET /auth/v1/password_policy` only to a
 logged-in session, not to an API key, so the provider never reads the policy.
 It writes it with `PUT`, which replaces the whole policy: an omitted optional
@@ -230,16 +233,19 @@ holds".
   sent again only at the next resync or when the spec or the Rauthy instance
   changes.
 - **One per Rauthy instance.** `status.backend` records the Rauthy instance
-  (a hash of its URL, as for `Client` ownership). Before every write the
-  provider lists the `PasswordPolicy` objects in all namespaces and refuses to
-  write while another one that is not being deleted claims the same instance:
-  it records the instance while this one does not, or both record it and the
-  other is older, or it records none yet, would write to the same instance by
-  its config, and is older. Older means created earlier, then the earlier
-  namespace and name, so of two claimants exactly one keeps writing. The error
-  names the other object as `namespace/name`. Delete one of the two; deleting
-  the object that blocks a `PasswordPolicy` frees the instance for it at its
-  next reconcile.
+  (a hash of its URL, as for `Client` ownership) once a write succeeds.
+  Before every write the provider reads, uncached, the `PasswordPolicy`
+  objects in the allowed namespace and refuses to write while another one
+  that is not being deleted, and whose config still points at the same
+  instance, has written to it: the first writer wins. If both have written,
+  the older one wins: created earlier, then the earlier name, so of the two
+  exactly one keeps writing. One that has never written blocks nothing.
+  `PasswordPolicy` objects in other namespaces are ignored, since they are
+  never written. The provider writes one `PasswordPolicy` at a time, so two
+  cannot both pass the check before either has recorded its write. The
+  refusal does not name the other object; only the provider's log does, under
+  `recorded-by`. Delete one of the two; deleting the object that blocks a
+  `PasswordPolicy` frees the instance for it at its next reconcile.
 - **What the guard does not see.** The instance is identified by the config's
   URL, so two `ClusterProviderConfig`s that reach the same Rauthy by different
   URLs (the service name and its FQDN, or the service and an ingress) look
@@ -254,14 +260,43 @@ holds".
   policy it has.
 - **Deleting** a `PasswordPolicy` leaves the policy in Rauthy as it is and
   sends nothing to Rauthy; only the finalizer is removed.
-- **Management policies** must include `Update` (or `*`). The policy can only
-  be written, so an observe-only `PasswordPolicy` could never report
-  anything; the API server refuses other sets, and the provider refuses them
-  too with an error naming the missing action. `Create` and `Delete` are never
+- **Management policies** are `["*"]`, or `Observe` and `Update` with any
+  of `Create`, `LateInitialize` and `Delete`, where `Delete` comes only with
+  `Create`: the sets crossplane-runtime supports that can write. `[]` pauses
+  the resource. The policy can only be written, so an observe-only
+  `PasswordPolicy` could never report anything; the API server refuses other
+  sets, and the provider refuses them too. `Create` and `Delete` are never
   used.
 - **No connection details.** A `PasswordPolicy` publishes nothing; the API
   server refuses one with `writeConnectionSecretToRef` set rather than
   silently ignoring it, and so does the provider.
+
+### Who may write the password policy
+
+The password policy holds for every user of the Rauthy instance, and the
+`PasswordPolicy` writes it with a key that can do much more than that (see
+[Install](#install)). So:
+
+- **Only one namespace is written.** The provider writes `PasswordPolicy`
+  objects only in the namespace named by `--password-policy-namespace`. One
+  in any other namespace is refused before its config or key is read, with an
+  error naming its namespace and the flag; without the flag, every
+  `PasswordPolicy` is refused. A `PasswordPolicy` being deleted is let through
+  in any namespace, so its finalizer can still be removed after the flag
+  changes.
+- **Create rights on `passwordpolicies.rauthy.fluence.dev` stay admin-only**,
+  in that namespace above all. Anyone who can create one there rewrites the
+  password policy of the whole instance. Crossplane's RBAC manager can
+  aggregate rules for provider resources into the built-in `admin` and `edit`
+  roles, which grants them to every namespace editor; check who holds them,
+  for example with `kubectl auth can-i create
+  passwordpolicies.rauthy.fluence.dev -n rauthy --as=USER`.
+- **Only the provider may write `passwordpolicies/status`.** A forged
+  `status.backend` on another `PasswordPolicy` in that namespace makes it look
+  like the first writer, and the real one is refused. Grant that subresource
+  to no one but the provider's service account, and check with `kubectl auth
+  can-i patch passwordpolicies.rauthy.fluence.dev --subresource=status -n
+  rauthy --as=USER`.
 
 ## The no-adoption rule
 
@@ -547,7 +582,10 @@ Writing the password policy needs `Secrets: update` as well. Rather than
 widening the key the `Client`s use, give the `PasswordPolicy` a dedicated key
 with only `Secrets: update` in a `ClusterProviderConfig` of its own, for the
 same `url` ([example](examples/providerconfig-passwordpolicy.yaml)), and name
-it in every `PasswordPolicy`'s `providerConfigRef`:
+it in every `PasswordPolicy`'s `providerConfigRef`. `Secrets: update` is not
+narrow: it also lets the key regenerate any OIDC client's secret, rotate the
+JWKs and migrate the encryption key. Protect its Secret like an admin
+credential.
 
 ```yaml
 apiVersion: rauthy.fluence.dev/v1alpha1
@@ -564,9 +602,32 @@ spec:
       key: api-key
 ```
 
-The provider takes one flag for the password policy, set through a
-`DeploymentRuntimeConfig`: `--password-policy-resync` (default `1h`), how long
-a written policy is trusted before it is written again.
+The provider takes two flags for the password policy, set through a
+`DeploymentRuntimeConfig`:
+
+- `--password-policy-namespace` (default empty), the only namespace whose
+  `PasswordPolicy` objects are written; empty refuses every one;
+- `--password-policy-resync` (default `1h`), how long a written policy is
+  trusted before it is written again.
+
+```yaml
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: crossplane-provider-rauthy
+spec:
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          containers:
+            - name: package-runtime
+              args:
+                - --password-policy-namespace=rauthy
+```
+
+Name it in the `Provider`'s `spec.runtimeConfigRef`.
 
 ## Examples
 
@@ -734,6 +795,17 @@ client keeps its current settings. Status and metadata writes and deletion
 still pass, through CRD validation ratcheting (on by default from Kubernetes
 1.30), and deleting such a `Client` still deletes its Rauthy client; on an
 older cluster fix the spec before upgrading.
+
+Rolling back below the release that adds `PasswordPolicy` leaves its objects
+without a controller: their finalizers are never removed, so neither the
+objects nor the `ProviderConfigUsage` objects they own go away, and their
+`ClusterProviderConfig` cannot be deleted. Delete every `PasswordPolicy`
+before the rollback; Rauthy keeps the policy last written. If one was left
+behind, remove its finalizer with `kubectl -n NAMESPACE patch
+passwordpolicies.rauthy.fluence.dev NAME --type=merge -p
+'{"metadata":{"finalizers":null}}'`; its `ProviderConfigUsage` objects are
+then garbage-collected, and any still left in that namespace that name it as
+their resource can be deleted by hand.
 
 ## Rauthy versions
 
