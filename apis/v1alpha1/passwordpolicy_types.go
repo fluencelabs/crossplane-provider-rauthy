@@ -121,7 +121,10 @@ type PasswordPolicyObservation struct {
 // managementPolicies must be one of the sets crossplane-runtime supports that
 // include Update, in any order: ["*"], or Observe and Update together with any
 // of Create and LateInitialize, plus Delete only alongside Create. The empty
-// list is admitted too and pauses the resource.
+// list is admitted too and pauses the resource, but only while management
+// policies are enabled (--enable-management-policies, the default). With them
+// off the list is ignored and the provider keeps writing; pause with the
+// crossplane.io/paused annotation instead.
 // +kubebuilder:validation:XValidation:rule="!has(self.providerConfigRef) || self.providerConfigRef.kind == 'ClusterProviderConfig'",message="providerConfigRef.kind must be ClusterProviderConfig: this provider has no namespaced ProviderConfig"
 // +kubebuilder:validation:XValidation:rule="!has(self.writeConnectionSecretToRef)",message="writeConnectionSecretToRef must not be set: a PasswordPolicy has no connection details"
 // +kubebuilder:validation:XValidation:rule="!has(self.managementPolicies) || self.managementPolicies.all(p, p == '*') || (!('*' in self.managementPolicies) && 'Observe' in self.managementPolicies && 'Update' in self.managementPolicies)",message="managementPolicies must be [], ['*'] or include both Observe and Update without '*': a PasswordPolicy is only ever written"
@@ -162,7 +165,10 @@ type PasswordPolicyStatus struct {
 // The API key needs the access group Secrets with the right Update. Give this
 // resource a dedicated key in its own ClusterProviderConfig rather than
 // widening the key the Clients use, and always name that config in
-// providerConfigRef: the default one is the Clients'.
+// providerConfigRef: the default one is the Clients'. Secrets: update is not
+// narrow: it also lets the key regenerate any OIDC client's secret, rotate the
+// JWKs and migrate the encryption key. Protect that key like an admin
+// credential.
 // +kubebuilder:printcolumn:name="READY",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="SYNCED",type="string",JSONPath=".status.conditions[?(@.type=='Synced')].status"
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
