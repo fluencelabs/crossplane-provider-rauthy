@@ -241,8 +241,12 @@ holds".
   the older one wins: created earlier, then the earlier name, so of the two
   exactly one keeps writing. One that has never written blocks nothing.
   `PasswordPolicy` objects in other namespaces are ignored, since they are
-  never written. The provider writes one `PasswordPolicy` at a time, so two
-  cannot both pass the check before either has recorded its write. The
+  never written. One provider process writes one `PasswordPolicy` at a time,
+  so within it two cannot both pass the check before either has recorded its
+  write. Run more than one provider replica only with `--leader-election`;
+  without it each replica runs its own check. If the record is lost after a
+  successful write (the status update conflicts), another `PasswordPolicy`
+  may write once before the guard settles on one writer. The
   refusal does not name the other object; only the provider's log does, under
   `recorded-by`. Delete one of the two; deleting the object that blocks a
   `PasswordPolicy` frees the instance for it at its next reconcile.
@@ -263,7 +267,10 @@ holds".
 - **Management policies** are `["*"]`, or `Observe` and `Update` with any
   of `Create`, `LateInitialize` and `Delete`, where `Delete` comes only with
   `Create`: the sets crossplane-runtime supports that can write. `[]` pauses
-  the resource. The policy can only be written, so an observe-only
+  the resource, but only while management policies are enabled
+  (`--enable-management-policies`, the default); with them off the list is
+  ignored and the provider keeps writing, so pause with the
+  `crossplane.io/paused` annotation instead. The policy can only be written, so an observe-only
   `PasswordPolicy` could never report anything; the API server refuses other
   sets, and the provider refuses them too. `Create` and `Delete` are never
   used.
