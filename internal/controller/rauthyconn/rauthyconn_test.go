@@ -52,3 +52,26 @@ func TestBackendIdentityDistinguishesAPIRootPaths(t *testing.T) {
 		})
 	}
 }
+
+// BackendOf names the instance the client Connect builds would call: the
+// configured URL with Rauthy's API root appended. A URL Connect refuses has
+// no backend.
+func TestBackendOf(t *testing.T) {
+	t.Parallel()
+	got, err := rauthyconn.BackendOf("https://auth.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := rauthyconn.BackendIdentity("https://auth.example.com/auth/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("BackendOf = %q, want %q", got, want)
+	}
+	for _, url := range []string{"", "ftp://auth.example.com", "https://auth.example.com?x=1"} {
+		if b, berr := rauthyconn.BackendOf(url); berr == nil {
+			t.Errorf("BackendOf(%q) = %q, want an error", url, b)
+		}
+	}
+}

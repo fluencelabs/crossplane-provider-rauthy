@@ -88,11 +88,25 @@ func Connect(
 	if err != nil {
 		return nil, fmt.Errorf("cannot build the Rauthy client: %w", err)
 	}
-	backend, err := BackendIdentity(api.BaseURL().Reveal())
+	backend, err := backendOf(api)
 	if err != nil {
 		return nil, err
 	}
 	return &Connection{API: api, Config: pc, Key: rauthy.NewSecret(key), Backend: backend}, nil
+}
+
+// BackendOf is the Backend that Connect derives for a ClusterProviderConfig
+// with this url. It sends nothing and needs no API key.
+func BackendOf(url string) (string, error) {
+	api, err := newClient(url, "unused")
+	if err != nil {
+		return "", fmt.Errorf("cannot build the Rauthy client: %w", err)
+	}
+	return backendOf(api)
+}
+
+func backendOf(api *rauthy.Client) (string, error) {
+	return BackendIdentity(api.BaseURL().Reveal())
 }
 
 // BackendIdentity names the Rauthy instance in an ownership record by a hash
