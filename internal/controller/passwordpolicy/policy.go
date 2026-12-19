@@ -74,27 +74,30 @@ func appliedHash(backend string, req rauthy.PasswordPolicy) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
+// policyFields are the fields of the PUT body by their spec names. Every field
+// of rauthy.PasswordPolicy has an entry, so a field added to the request is
+// compared too.
+//
+//nolint:gochecknoglobals // A fixed table of accessors.
+var policyFields = []struct {
+	name  string
+	value func(*rauthy.PasswordPolicy) *int32
+}{
+	{"lengthMin", func(p *rauthy.PasswordPolicy) *int32 { return &p.LengthMin }},
+	{"lengthMax", func(p *rauthy.PasswordPolicy) *int32 { return &p.LengthMax }},
+	{"includeLowerCase", func(p *rauthy.PasswordPolicy) *int32 { return p.IncludeLowerCase }},
+	{"includeUpperCase", func(p *rauthy.PasswordPolicy) *int32 { return p.IncludeUpperCase }},
+	{"includeDigits", func(p *rauthy.PasswordPolicy) *int32 { return p.IncludeDigits }},
+	{"includeSpecial", func(p *rauthy.PasswordPolicy) *int32 { return p.IncludeSpecial }},
+	{"validDays", func(p *rauthy.PasswordPolicy) *int32 { return p.ValidDays }},
+	{"notRecentlyUsed", func(p *rauthy.PasswordPolicy) *int32 { return p.NotRecentlyUsed }},
+}
+
 // differences names the spec fields whose value in got differs from want.
 func differences(want, got rauthy.PasswordPolicy) []string {
 	var out []string
-	if want.LengthMin != got.LengthMin {
-		out = append(out, "lengthMin")
-	}
-	if want.LengthMax != got.LengthMax {
-		out = append(out, "lengthMax")
-	}
-	for _, f := range []struct {
-		name      string
-		want, got *int32
-	}{
-		{"includeLowerCase", want.IncludeLowerCase, got.IncludeLowerCase},
-		{"includeUpperCase", want.IncludeUpperCase, got.IncludeUpperCase},
-		{"includeDigits", want.IncludeDigits, got.IncludeDigits},
-		{"includeSpecial", want.IncludeSpecial, got.IncludeSpecial},
-		{"validDays", want.ValidDays, got.ValidDays},
-		{"notRecentlyUsed", want.NotRecentlyUsed, got.NotRecentlyUsed},
-	} {
-		if !sameInt(f.want, f.got) {
+	for _, f := range policyFields {
+		if !sameInt(f.value(&want), f.value(&got)) {
 			out = append(out, f.name)
 		}
 	}
