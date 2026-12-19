@@ -14,6 +14,11 @@ import (
 //nolint:gochecknoglobals // A test hook.
 var Differences = differences
 
+// NewConnector exposes newConnector to the external tests.
+//
+//nolint:gochecknoglobals // A test hook.
+var NewConnector = newConnector
+
 // CheckSingleton runs the singleton guard of a client that allows namespace
 // and reads through r.
 func CheckSingleton(ctx context.Context, r kube.Reader, namespace string, cr *v1alpha1.PasswordPolicy) error {

@@ -71,15 +71,28 @@ func Kind() mrsetup.Kind {
 func Setup(mgr ctrl.Manager, o controller.Options, po Options) error {
 	k := Kind()
 	return mrsetup.Setup(mgr, o, k,
-		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](&Connector{
-			Kube:      mgr.GetClient(),
-			Reader:    mgr.GetAPIReader(),
-			Usage:     resource.NewProviderConfigUsageTracker(mgr.GetClient(), &v1alpha1.ProviderConfigUsage{}),
-			Namespace: po.Namespace,
-			Resync:    po.Resync,
-			Logger:    mrsetup.Logger(o, k),
-		}),
+		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](newConnector(mgr, po, mrsetup.Logger(o, k))),
 	)
+}
+
+// clients is the part of a manager a Connector is built from.
+type clients interface {
+	GetClient() kube.Client
+	GetAPIReader() kube.Reader
+}
+
+// newConnector builds the Connector Setup uses. It reads through the
+// manager's uncached reader, so the guard sees a write another reconcile
+// recorded a moment ago.
+func newConnector(m clients, po Options, log logging.Logger) *Connector {
+	return &Connector{
+		Kube:      m.GetClient(),
+		Reader:    m.GetAPIReader(),
+		Usage:     resource.NewProviderConfigUsageTracker(m.GetClient(), &v1alpha1.ProviderConfigUsage{}),
+		Namespace: po.Namespace,
+		Resync:    po.Resync,
+		Logger:    log,
+	}
 }
 
 // Connector builds an external client from a PasswordPolicy's
