@@ -20,7 +20,8 @@ import (
 
 // guardCase is another PasswordPolicy beside the one being written, "mine"
 // in policyNamespace created at epoch, and the error that refuses mine, if
-// any, with what that error must say.
+// any, with what that error must say and the text of the failure behind it,
+// which it must not repeat.
 type guardCase struct {
 	other   *v1alpha1.PasswordPolicy
 	setup   func(h *harness, other *v1alpha1.PasswordPolicy)
@@ -28,6 +29,7 @@ type guardCase struct {
 	deleted bool
 	refused error
 	says    string
+	cause   string
 }
 
 // TestSingletonGuard: a PasswordPolicy does not write while another one
@@ -44,6 +46,19 @@ func TestSingletonGuard(t *testing.T) {
 				mustCreate(t, h.kube, providerConfig(name, h.f.srv.URL+path))
 			}
 			other.Spec.ProviderConfigReference.Name = name
+		}
+	}
+	unreadable := func(cause error) func(*harness, *v1alpha1.PasswordPolicy) {
+		return func(h *harness, other *v1alpha1.PasswordPolicy) {
+			movedTo("broken", "/auth/v1")(h, other)
+			h.intercept(interceptor.Funcs{Get: func(
+				ctx context.Context, c kube.WithWatch, key kube.ObjectKey, obj kube.Object, opts ...kube.GetOption,
+			) error {
+				if key.Name == "broken" {
+					return cause
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
 		}
 	}
 	cases := map[string]guardCase{
@@ -86,20 +101,25 @@ func TestSingletonGuard(t *testing.T) {
 			other: newPolicy("rival", hour), setup: movedTo("missing", ""),
 		},
 		"older, records this backend, its config unreadable": {
-			other: newPolicy("rival", hour),
-			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
-				movedTo("broken", "/auth/v1")(h, other)
-				h.intercept(interceptor.Funcs{Get: func(
-					ctx context.Context, c kube.WithWatch, key kube.ObjectKey, obj kube.Object, opts ...kube.GetOption,
-				) error {
-					if key.Name == "broken" {
-						return kerrors.NewServiceUnavailable("etcd is down")
-					}
-					return c.Get(ctx, key, obj, opts...)
-				}})
-			},
+			other:   newPolicy("rival", hour),
+			setup:   unreadable(kerrors.NewServiceUnavailable("etcd is down")),
 			refused: passwordpolicy.ErrSingletonUnknown,
-			says:    string(metav1.StatusReasonServiceUnavailable),
+			says:    "reason " + string(metav1.StatusReasonServiceUnavailable),
+			cause:   "etcd is down",
+		},
+		"older, records this backend, its config read fails without an API status": {
+			other:   newPolicy("rival", hour),
+			setup:   unreadable(errors.New("dial tcp 10.0.0.1:6443: connect: connection refused")),
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    "reason Unknown",
+			cause:   "connection refused",
+		},
+		"older, records this backend, its config read times out": {
+			other:   newPolicy("rival", hour),
+			setup:   unreadable(context.DeadlineExceeded),
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    "reason Timeout",
+			cause:   context.DeadlineExceeded.Error(),
 		},
 		"older, records this backend, its config URL unusable": {
 			other: newPolicy("rival", hour),
@@ -170,6 +190,12 @@ func checkGuard(t *testing.T, tc guardCase) {
 	key := kube.ObjectKeyFromObject(tc.other).String()
 	if strings.Contains(err.Error(), tc.other.Name) {
 		t.Errorf("error %q names the other PasswordPolicy", err)
+	}
+	if ref := tc.other.GetProviderConfigReference(); ref != nil && strings.Contains(err.Error(), ref.Name) {
+		t.Errorf("error %q names the other PasswordPolicy's config %q", err, ref.Name)
+	}
+	if tc.cause != "" && strings.Contains(err.Error(), tc.cause) {
+		t.Errorf("error %q repeats the failure %q behind it", err, tc.cause)
 	}
 	if !h.log.logged("recorded-by", key) || !h.log.logged("refused", kube.ObjectKeyFromObject(cr).String()) {
 		t.Errorf("the provider log %v does not name %s as the blocker of mine", h.log.entries, key)
