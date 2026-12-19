@@ -333,7 +333,10 @@ func TestCRDPasswordPolicyRefusesConnectionSecret(t *testing.T) {
 }
 
 // The policy is only ever written, so management policies without Update
-// would leave the resource doing nothing.
+// would leave the resource doing nothing, and a set crossplane-runtime does
+// not support would only fail at reconcile. The CRD admits exactly the
+// supported sets that include Update, in any order, and the empty list, which
+// pauses the resource.
 func TestCRDPasswordPolicyRequiresUpdate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -342,11 +345,20 @@ func TestCRDPasswordPolicyRequiresUpdate(t *testing.T) {
 		wantErrors bool
 	}{
 		{"all", []any{"*"}, false},
-		{"update", []any{"Update"}, false},
+		{"pause", []any{}, false},
+		{"full set", []any{"Observe", "Create", "Update", "LateInitialize", "Delete"}, false},
+		{"full set reordered", []any{"Delete", "LateInitialize", "Update", "Create", "Observe"}, false},
+		{"no late initialize", []any{"Observe", "Create", "Update", "Delete"}, false},
+		{"no delete", []any{"Observe", "Create", "Update", "LateInitialize"}, false},
+		{"no delete, no late initialize", []any{"Observe", "Create", "Update"}, false},
 		{"observe and update", []any{"Observe", "Update"}, false},
+		{"observe, update and late initialize", []any{"Observe", "Update", "LateInitialize"}, false},
+		{"update only", []any{"Update"}, true},
+		{"observe, update and delete", []any{"Observe", "Update", "Delete"}, true},
+		{"observe, update, late initialize and delete", []any{"Observe", "Update", "LateInitialize", "Delete"}, true},
+		{"all and observe", []any{"*", "Observe"}, true},
 		{"everything but update", []any{"Observe", "Create", "Delete", "LateInitialize"}, true},
 		{"observe only", []any{"Observe"}, true},
-		{"empty", []any{}, true},
 	}
 	for _, c := range cases {
 		spec := map[string]any{"forProvider": passwordPolicy(nil), "managementPolicies": c.policies}
@@ -357,5 +369,30 @@ func TestCRDPasswordPolicyRequiresUpdate(t *testing.T) {
 	}
 	if errs := admitPasswordPolicySpec(t, map[string]any{"forProvider": passwordPolicy(nil)}); len(errs) != 0 {
 		t.Errorf("no managementPolicies: rejected %v", errs)
+	}
+}
+
+// This provider has no namespaced ProviderConfig, so a PasswordPolicy may
+// only name a ClusterProviderConfig or leave the reference to its default.
+func TestCRDPasswordPolicyRequiresClusterProviderConfig(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		ref        map[string]any
+		wantErrors bool
+	}{
+		{"cluster provider config", map[string]any{"kind": "ClusterProviderConfig", "name": "password-policy"}, false},
+		{"provider config", map[string]any{"kind": "ProviderConfig", "name": "password-policy"}, true},
+		{"omitted", nil, false},
+	}
+	for _, c := range cases {
+		spec := map[string]any{"forProvider": passwordPolicy(nil)}
+		if c.ref != nil {
+			spec["providerConfigRef"] = c.ref
+		}
+		errs := admitPasswordPolicySpec(t, spec)
+		if got := len(errs) != 0; got != c.wantErrors {
+			t.Errorf("%s: errors %v, want rejected=%t", c.name, errs, c.wantErrors)
+		}
 	}
 }
