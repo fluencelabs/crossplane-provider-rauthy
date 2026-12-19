@@ -59,8 +59,9 @@ func TestMain(m *testing.M) {
 
 // TestEnvPasswordPolicyLifecycle: the policy is written once and becomes
 // Ready, its usage is recorded beside it, it is written again after the
-// resync, a second PasswordPolicy for the same Rauthy in another namespace is
-// refused until the first is deleted, and deleting sends nothing to Rauthy.
+// resync, one in a namespace the provider does not allow is refused, a second
+// PasswordPolicy for the same Rauthy is refused until the first is deleted,
+// and deleting sends nothing to Rauthy.
 func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	ctx := t.Context()
 	const resync = 5 * time.Second
@@ -75,7 +76,7 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	}
 	mustCreate(t, kc, apiKeySecret())
 	mustCreate(t, kc, providerConfig("default", f.srv.URL))
-	startManager(t, passwordpolicy.Options{Resync: resync})
+	startManager(t, passwordpolicy.Options{Resync: resync, Namespace: policyNamespace})
 
 	first := envPolicy(policyNamespace, "first", 12)
 	mustCreate(t, kc, first)
@@ -104,14 +105,22 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	}
 	eventually(t, "the resync write", func() bool { return f.count("PUT") > puts })
 
-	second := envPolicy(otherNamespace, "second", 20)
+	outside := envPolicy(otherNamespace, "outside", 30)
+	mustCreate(t, kc, outside)
+	eventually(t, "the PasswordPolicy outside the namespace to be refused", func() bool {
+		return refused(t, kc, outside, passwordpolicy.ErrNamespace)
+	})
+
+	second := envPolicy(policyNamespace, "second", 20)
 	mustCreate(t, kc, second)
 	eventually(t, "the second PasswordPolicy to be refused", func() bool {
-		c := condition(t, kc, second, xpv2.TypeSynced)
-		return c.Status == corev1.ConditionFalse && strings.Contains(c.Message, passwordpolicy.ErrSingleton.Error())
+		return refused(t, kc, second, passwordpolicy.ErrSingleton)
 	})
 	if p := f.stored(); p == nil || p.LengthMin != 12 {
 		t.Errorf("Rauthy holds %+v, want the first policy", p)
+	}
+	if fin := get(t, kc, outside).Finalizers; len(fin) != 0 {
+		t.Errorf("finalizers = %v on the refused PasswordPolicy, want none", fin)
 	}
 
 	if err = kc.Delete(ctx, first); err != nil {
@@ -199,6 +208,13 @@ func condition(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy, ct xpv
 		return xpv2.Condition{}
 	}
 	return got.GetCondition(ct)
+}
+
+// refused reports whether cr is not synced for the reason err.
+func refused(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy, err error) bool {
+	t.Helper()
+	c := condition(t, kc, cr, xpv2.TypeSynced)
+	return c.Status == corev1.ConditionFalse && strings.Contains(c.Message, err.Error())
 }
 
 // poke changes an annotation so the controller reconciles cr now rather than

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -48,8 +49,12 @@ type external struct {
 	// reader reads PasswordPolicies and ClusterProviderConfigs from the API
 	// server, bypassing the cache, for the singleton guard.
 	reader kube.Reader
-	resync time.Duration
-	clock  clock.PassiveClock
+	// namespace is the only one whose PasswordPolicies may write.
+	namespace string
+	resync    time.Duration
+	clock     clock.PassiveClock
+	// log is the provider's own log, never shown on the resource.
+	log logging.Logger
 }
 
 // Observe reports the policy as existing until the resource is deleted: a

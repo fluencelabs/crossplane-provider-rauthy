@@ -3,10 +3,13 @@ package passwordpolicy_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -18,6 +21,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
@@ -110,9 +114,10 @@ func (u *usageCalls) Track(context.Context, resource.ModernManaged) error {
 // clock.
 type harness struct {
 	f     *fakeRauthy
-	kube  kube.Client
+	kube  kube.WithWatch
 	clock *clocktesting.FakeClock
 	usage *usageCalls
+	log   *recordedLog
 	conn  *passwordpolicy.Connector
 }
 
@@ -127,9 +132,60 @@ func newHarness(t *testing.T) *harness {
 			Build(),
 		clock: clocktesting.NewFakeClock(epoch),
 		usage: &usageCalls{},
+		log:   &recordedLog{},
 	}
-	h.conn = &passwordpolicy.Connector{Kube: h.kube, Usage: h.usage, Resync: testResync, Clock: h.clock}
+	h.conn = &passwordpolicy.Connector{
+		Kube:      h.kube,
+		Usage:     h.usage,
+		Namespace: policyNamespace,
+		Resync:    testResync,
+		Clock:     h.clock,
+		Logger:    h.log,
+	}
 	return h
+}
+
+// intercept makes the connector read through funcs, while the test still
+// writes objects straight to the fake API server.
+func (h *harness) intercept(funcs interceptor.Funcs) {
+	h.conn.Kube = interceptor.NewClient(h.kube, funcs)
+}
+
+// recordedLog keeps the Info entries the provider logs.
+type recordedLog struct {
+	mu      sync.Mutex
+	entries []logEntry
+}
+
+type logEntry struct {
+	msg string
+	kv  map[string]any
+}
+
+func (l *recordedLog) Info(msg string, keysAndValues ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := logEntry{msg: msg, kv: map[string]any{}}
+	for i := 0; i+1 < len(keysAndValues); i += 2 {
+		e.kv[fmt.Sprint(keysAndValues[i])] = keysAndValues[i+1]
+	}
+	l.entries = append(l.entries, e)
+}
+
+func (l *recordedLog) Debug(string, ...any) {}
+
+func (l *recordedLog) WithValues(...any) logging.Logger { return l }
+
+// logged reports whether an Info entry has key set to value.
+func (l *recordedLog) logged(key string, value any) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, e := range l.entries {
+		if e.kv[key] == value {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *harness) connect(

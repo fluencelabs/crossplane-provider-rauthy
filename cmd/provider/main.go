@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,9 +55,12 @@ type flags struct {
 	enableChangeLogs         bool
 	changelogsSocketPath     string
 	passwordPolicyResync     time.Duration
+	passwordPolicyNamespace  string
 }
 
-func parseFlags() flags {
+// parseFlags reads the provider's command line from args, without the
+// program name.
+func parseFlags(args []string) (flags, error) {
 	var f flags
 	app := kingpin.New(filepath.Base(os.Args[0]), "Crossplane provider for Rauthy.").DefaultEnvars()
 	app.Flag("debug", "Run with debug logging.").Short('d').BoolVar(&f.debug)
@@ -81,15 +85,26 @@ func parseFlags() flags {
 		"written again with an unchanged spec. Rauthy does not let an API key read the policy, so this rewrite "+
 		"is what undoes a change made in Rauthy.").
 		Default("1h").DurationVar(&f.passwordPolicyResync)
-	kingpin.MustParse(app.Parse(os.Args[1:]))
-	if f.passwordPolicyResync <= 0 {
-		kingpin.Fatalf("--password-policy-resync must be positive, got %s", f.passwordPolicyResync)
+	app.Flag("password-policy-namespace", "The only namespace whose PasswordPolicies are written to Rauthy; a "+
+		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy.").
+		Default("").StringVar(&f.passwordPolicyNamespace)
+	if _, err := app.Parse(args); err != nil {
+		return flags{}, err
 	}
-	return f
+	if f.passwordPolicyResync <= 0 {
+		return flags{}, fmt.Errorf("--password-policy-resync must be positive, got %s", f.passwordPolicyResync)
+	}
+	return f, nil
+}
+
+// passwordPolicyOptions is how the PasswordPolicy controller is configured.
+func (f flags) passwordPolicyOptions() passwordpolicy.Options {
+	return passwordpolicy.Options{Resync: f.passwordPolicyResync, Namespace: f.passwordPolicyNamespace}
 }
 
 func main() {
-	f := parseFlags()
+	f, err := parseFlags(os.Args[1:])
+	kingpin.FatalIfError(err, "Cannot parse the command line")
 
 	zl := zap.New(zap.UseDevMode(f.debug))
 	log := logging.NewLogrLogger(zl.WithName("crossplane-provider-rauthy"))
@@ -105,8 +120,10 @@ func main() {
 	o := controllerOptions(f, log)
 
 	kingpin.FatalIfError(customresourcesgate.Setup(mgr, o), "Cannot set up the CRD gate controller")
-	pp := passwordpolicy.Options{Resync: f.passwordPolicyResync}
-	kingpin.FatalIfError(rauthycontroller.SetupGated(mgr, o, pp), "Cannot set up the Rauthy controllers")
+	kingpin.FatalIfError(
+		rauthycontroller.SetupGated(mgr, o, f.passwordPolicyOptions()),
+		"Cannot set up the Rauthy controllers",
+	)
 	kingpin.FatalIfError(mgr.Start(ctrl.SetupSignalHandler()), "Cannot start controller manager")
 }
 

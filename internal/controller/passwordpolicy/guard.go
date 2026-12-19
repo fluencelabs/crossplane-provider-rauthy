@@ -6,9 +6,9 @@ import (
 	"fmt"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
-	"github.com/fluencelabs/rauthy-go"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
@@ -18,18 +18,17 @@ import (
 // policy of the same Rauthy instance.
 var ErrSingleton = errors.New("a Rauthy instance has one password policy, so only one PasswordPolicy may manage it")
 
-// checkSingleton refuses to write when another PasswordPolicy that is not
-// being deleted, in any namespace, claims this Rauthy instance. Another
-// resource claims it when its status records the instance and either cr does
-// not or the other one is older, or when it records none yet, would write to
-// this instance by its config, and is older than cr. Ordering by age gives
-// two resources the same answer whichever is reconciled first, so exactly one
-// of them keeps writing; the second rule does not apply once cr records the
-// instance itself.
+// checkSingleton refuses to write when another PasswordPolicy in the allowed
+// namespace, not being deleted, claims this Rauthy instance. Another resource
+// claims it when its status records the instance, its config still points at
+// the instance, and either cr records it not or the other one is older. So
+// the first resource to write keeps the instance, and of two that both wrote
+// the older one does. A resource that never wrote claims nothing. The
+// refusal does not name the other resource; the provider's log does.
 func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPolicy) error {
 	l := &v1alpha1.PasswordPolicyList{}
-	// No namespace: one PasswordPolicy per Rauthy instance, wherever it is.
-	if err := e.reader.List(ctx, l); err != nil {
+	// Connect refuses every other namespace, so nothing there can write.
+	if err := e.reader.List(ctx, l, kube.InNamespace(e.namespace)); err != nil {
 		return fmt.Errorf("cannot list PasswordPolicies: %w", err)
 	}
 	for i := range l.Items {
@@ -37,63 +36,54 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 		if other.UID == cr.UID || meta.WasDeleted(other) {
 			continue
 		}
-		claims, err := e.claims(ctx, cr, other)
-		if err != nil {
-			return err
+		if other.Status.Backend != e.backend {
+			continue
 		}
-		if claims {
-			return fmt.Errorf("PasswordPolicy %q already manages the password policy of this Rauthy instance; "+
-				"delete one of the two: %w", other.Namespace+"/"+other.Name, ErrSingleton)
+		if cr.Status.Backend == e.backend && !precedes(other, cr) {
+			continue
+		}
+		points, err := e.pointsHere(ctx, other)
+		if err != nil {
+			e.log.Info("Refusing to write: cannot check another PasswordPolicy that records this Rauthy instance",
+				"refused", kube.ObjectKeyFromObject(cr).String(),
+				"recorded-by", kube.ObjectKeyFromObject(other).String(),
+				"error", err.Error())
+			return fmt.Errorf("cannot tell whether another PasswordPolicy that records this Rauthy instance "+
+				"still manages it, so it is taken to: %w", ErrSingleton)
+		}
+		if points {
+			e.log.Info("Refusing to write: another PasswordPolicy manages this Rauthy instance",
+				"refused", kube.ObjectKeyFromObject(cr).String(),
+				"recorded-by", kube.ObjectKeyFromObject(other).String(),
+			)
+			return fmt.Errorf("another PasswordPolicy already manages the password policy of this Rauthy instance "+
+				"(the provider log names it); delete one of the two: %w", ErrSingleton)
 		}
 	}
 	return nil
 }
 
-func (e *external) claims(ctx context.Context, cr, other *v1alpha1.PasswordPolicy) (bool, error) {
-	if other.Status.Backend != "" {
-		if other.Status.Backend != e.backend {
-			return false, nil
-		}
-		if cr.Status.Backend == e.backend {
-			// Both record it: the older one keeps writing.
-			return precedes(other, cr), nil
-		}
-		return true, nil
-	}
-	if cr.Status.Backend == e.backend || !precedes(other, cr) {
-		return false, nil
-	}
+// pointsHere tells whether other's ClusterProviderConfig, read now, still
+// names this Rauthy instance: a resource moved to another instance no longer
+// manages the one it recorded. A reference or config other cannot write
+// through points nowhere.
+func (e *external) pointsHere(ctx context.Context, other *v1alpha1.PasswordPolicy) (bool, error) {
 	ref := other.GetProviderConfigReference()
 	if ref == nil || ref.Kind != v1alpha1.ClusterProviderConfigKind {
 		return false, nil
 	}
-	if ref.Name == e.config {
-		return true, nil
-	}
 	pc := &v1alpha1.ClusterProviderConfig{}
 	if err := e.reader.Get(ctx, types.NamespacedName{Name: ref.Name}, pc); err != nil {
 		if kerrors.IsNotFound(err) {
-			return false, nil // It cannot write either.
+			return false, nil
 		}
-		return false, fmt.Errorf("cannot get ClusterProviderConfig %q of PasswordPolicy %q: %w",
-			ref.Name, other.Namespace+"/"+other.Name, err)
+		return false, fmt.Errorf("cannot get ClusterProviderConfig %q: %w", ref.Name, err)
 	}
-	return backendOf(pc.Spec.URL) == e.backend, nil
-}
-
-// backendOf is the BackendIdentity of the Rauthy instance at url, as
-// rauthyconn.Connect derives it, or "" for a url it would refuse. The key
-// only satisfies the client constructor; nothing is sent.
-func backendOf(url string) string {
-	c, err := rauthy.New(url, "unused")
+	b, err := rauthyconn.BackendOf(pc.Spec.URL)
 	if err != nil {
-		return ""
+		return false, nil //nolint:nilerr // Connect refuses this URL too, so other cannot write through it.
 	}
-	b, err := rauthyconn.BackendIdentity(c.BaseURL().Reveal())
-	if err != nil {
-		return ""
-	}
-	return b
+	return b == e.backend, nil
 }
 
 // precedes orders resources by age, then by namespace and name, which
