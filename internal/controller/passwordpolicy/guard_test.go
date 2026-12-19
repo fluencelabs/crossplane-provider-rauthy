@@ -121,6 +121,22 @@ func TestSingletonGuard(t *testing.T) {
 			says:    "reason Timeout",
 			cause:   context.DeadlineExceeded.Error(),
 		},
+		"older, records this backend, its config read is canceled": {
+			other:   newPolicy("rival", hour),
+			setup:   unreadable(context.Canceled),
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    "reason Canceled",
+			cause:   context.Canceled.Error(),
+		},
+		"older, records this backend, its config read fails with an API status without a reason": {
+			other: newPolicy("rival", hour),
+			setup: unreadable(&kerrors.StatusError{ErrStatus: metav1.Status{
+				Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: "no reason given",
+			}}),
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    "reason Unknown",
+			cause:   "no reason given",
+		},
 		"older, records this backend, its config URL unusable": {
 			other: newPolicy("rival", hour),
 			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
