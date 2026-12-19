@@ -118,10 +118,14 @@ type PasswordPolicyObservation struct {
 //
 // A PasswordPolicy has no connection details, so writeConnectionSecretToRef is
 // refused. The policy is only ever written, never read back, so
-// managementPolicies must allow Update, either by name or with "*".
+// managementPolicies must be one of the sets crossplane-runtime supports that
+// include Update, in any order: ["*"], or Observe and Update together with any
+// of Create and LateInitialize, plus Delete only alongside Create. The empty
+// list is admitted too and pauses the resource.
 // +kubebuilder:validation:XValidation:rule="!has(self.providerConfigRef) || self.providerConfigRef.kind == 'ClusterProviderConfig'",message="providerConfigRef.kind must be ClusterProviderConfig: this provider has no namespaced ProviderConfig"
 // +kubebuilder:validation:XValidation:rule="!has(self.writeConnectionSecretToRef)",message="writeConnectionSecretToRef must not be set: a PasswordPolicy has no connection details"
-// +kubebuilder:validation:XValidation:rule="!has(self.managementPolicies) || self.managementPolicies.exists(p, p == 'Update' || p == '*')",message="managementPolicies must include Update or '*': a PasswordPolicy is only ever written"
+// +kubebuilder:validation:XValidation:rule="!has(self.managementPolicies) || self.managementPolicies.all(p, p == '*') || (!('*' in self.managementPolicies) && 'Observe' in self.managementPolicies && 'Update' in self.managementPolicies)",message="managementPolicies must be [], ['*'] or include both Observe and Update without '*': a PasswordPolicy is only ever written"
+// +kubebuilder:validation:XValidation:rule="!has(self.managementPolicies) || !('Delete' in self.managementPolicies) || 'Create' in self.managementPolicies",message="managementPolicies must not include Delete without Create: crossplane-runtime does not support that set"
 type PasswordPolicySpec struct {
 	xpv2.ManagedResourceSpec `json:",inline"`
 

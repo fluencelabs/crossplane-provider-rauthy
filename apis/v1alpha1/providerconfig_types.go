@@ -74,7 +74,8 @@ type ClusterProviderConfigList struct {
 
 // +kubebuilder:object:root=true
 
-// A ProviderConfigUsage records that a Client uses a ClusterProviderConfig.
+// A ProviderConfigUsage records that a managed resource, a Client or a
+// PasswordPolicy, uses a ClusterProviderConfig.
 // Usages live in the namespace of the managed resource that created them.
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:printcolumn:name="CONFIG-NAME",type="string",JSONPath=".providerConfigRef.name"
