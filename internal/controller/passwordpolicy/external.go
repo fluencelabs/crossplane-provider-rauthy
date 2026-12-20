@@ -127,11 +127,14 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	want := request(&cr.Spec.ForProvider)
 	got, err := e.api.UpdatePasswordPolicy(ctx, want)
 	now := metav1.NewTime(e.clock.Now())
-	// The client makes one attempt. A 4xx means Rauthy refused the write
-	// before storing it, so the earlier record stands. Any other failure may
-	// have been applied: Rauthy may store the policy and then fail, the client
-	// may time out after sending it, or the answer may not decode. Such a
-	// write is recorded as unconfirmed, like one Rauthy does not echo below:
+	// The client makes one attempt. A 4xx almost always means Rauthy refused
+	// the write before storing it, so the earlier record stands. Rarely Rauthy
+	// answers 400 after storing the policy, when its cache fails to take it;
+	// that cannot be told apart from its own payload check, which is also a
+	// 400, and the record then stands until the next write. Any other failure
+	// may have been applied: Rauthy may store the policy and then fail, the
+	// client may time out after sending it, or the answer may not decode. Such
+	// a write is recorded as unconfirmed, like one Rauthy does not echo below:
 	// the cost is one more write from each PasswordPolicy that stops trusting
 	// its record.
 	if err != nil {
@@ -162,8 +165,8 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	return managed.ExternalUpdate{}, nil
 }
 
-// refused tells whether err is a 4xx answer from Rauthy: the write was
-// refused before anything was stored.
+// refused tells whether err is a 4xx answer from Rauthy: the write was almost
+// always refused before anything was stored.
 func refused(err error) bool {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError

@@ -223,8 +223,11 @@ holds".
   after sending it, or the answer may not be readable. A write Rauthy refuses
   with a 4xx records nothing and the earlier record stands: the provider makes
   one attempt, and Rauthy checks the API key and the request before it stores
-  anything. A rewrite of the same policy changes nothing in Rauthy beyond
-  storing it again; it does not touch users' password expiry.
+  anything. Rarely Rauthy answers 400 after storing the policy, when its cache
+  fails to take it; the earlier record then stands until the next write, at
+  once when the spec changed and at the resync otherwise. A rewrite of the
+  same policy changes nothing in Rauthy beyond storing it again; it does not
+  touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write
   as an out-of-date resource, so every resync goes through its update path:
   Crossplane's managed resource metrics count it as drift, and the resource
