@@ -139,7 +139,11 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	// Rauthy does not echo below: the cost is one more write from each
 	// PasswordPolicy that stops trusting its record.
 	if err != nil {
-		err = fmt.Errorf("cannot write the Rauthy password policy: %w", err)
+		// The transport's error names the instance's address; only the log
+		// gets it.
+		e.log.Info("Cannot write the Rauthy password policy",
+			"resource", kube.ObjectKeyFromObject(cr).String(), "error", err.Error())
+		err = fmt.Errorf("cannot write the Rauthy password policy: %w", rauthyconn.ShownError(err))
 		// A 4xx: the write was almost always refused before anything was
 		// stored.
 		if rauthyconn.IsClientError(err) {

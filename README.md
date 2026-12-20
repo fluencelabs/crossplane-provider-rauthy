@@ -619,8 +619,11 @@ account.
 
 `url` is where the provider reaches Rauthy; `/auth/v1` is appended
 automatically. It must not carry a query or fragment, and the provider does not
-follow redirects: a `url` that answers 3xx fails with a message naming where it
-pointed. `issuerURL` is the issuer published to consumers; it defaults to
+follow redirects: a `url` that answers 3xx fails, a `Client` with a message
+naming where it pointed. A `PasswordPolicy` whose write fails before Rauthy
+answers, or is redirected, shows only a class of failure such as
+`ConnectionRefused` or `DNSFailure`, since the cause names Rauthy's address;
+the provider log has the cause. `issuerURL` is the issuer published to consumers; it defaults to
 `url` with the `/auth/v1/` path, including the trailing slash reported by
 discovery. This is only right when consumers reach Rauthy at
 the same address as the provider.

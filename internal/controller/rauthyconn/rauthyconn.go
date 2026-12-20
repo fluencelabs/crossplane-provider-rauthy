@@ -5,12 +5,17 @@ package rauthyconn
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
@@ -36,6 +41,10 @@ var (
 	// ErrUnusableURL is returned for a ClusterProviderConfig url no Rauthy
 	// client can be built for.
 	ErrUnusableURL = errors.New("cannot build the Rauthy client")
+
+	// ErrRequestFailed is ShownError's error for a request to Rauthy that
+	// failed before or while Rauthy answered.
+	ErrRequestFailed = errors.New("the request to Rauthy failed")
 
 	errNoAPIKey = errors.New("the selected key of the credentials Secret is missing or blank")
 )
@@ -177,6 +186,64 @@ func BackendIdentity(base string) string {
 func IsClientError(err error) bool {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
+}
+
+// ShownError is err as a resource may show it. An answer from Rauthy is
+// returned as it is: method, path, status and Rauthy's message name no host.
+// A refused redirect is the exception: its message names where it pointed,
+// which a relative Location takes from the config's url, so it keeps only its
+// method, path and status. Any other failure, made before Rauthy answered or
+// while reading the answer, names the address dialled, the host looked up or
+// the certificate's names, so it becomes ErrRequestFailed with a class of
+// failure that names no host: Timeout, Canceled, DNSFailure,
+// ConnectionRefused, ConnectionReset, TLSFailure, UndecodableResponse or
+// Unknown. The provider log has the cause.
+func ShownError(err error) error {
+	apiErr, ok := errors.AsType[*rauthy.APIError](err)
+	switch {
+	case err == nil:
+		return nil
+	case ok && apiErr.StatusCode >= http.StatusMultipleChoices && apiErr.StatusCode < http.StatusBadRequest:
+		return &rauthy.APIError{Method: apiErr.Method, Path: apiErr.Path, StatusCode: apiErr.StatusCode,
+			Message: "redirect refused; the provider log has where it pointed"}
+	case ok:
+		return err
+	}
+	return fmt.Errorf("%w with reason %s; the provider log has the cause", ErrRequestFailed, failureClass(err))
+}
+
+// failureClass names the class of a failure that is not an answer from
+// Rauthy, from the types in err's chain, never from its text.
+func failureClass(err error) string {
+	netErr, isNet := errors.AsType[net.Error](err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "Canceled"
+	case errors.Is(err, context.DeadlineExceeded), isNet && netErr.Timeout():
+		return "Timeout"
+	case isType[*net.DNSError](err):
+		return "DNSFailure"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "ConnectionRefused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "ConnectionReset"
+	case isTLSFailure(err):
+		return "TLSFailure"
+	case isType[*json.SyntaxError](err), isType[*json.UnmarshalTypeError](err):
+		return "UndecodableResponse"
+	}
+	return "Unknown"
+}
+
+func isTLSFailure(err error) bool {
+	return isType[*tls.CertificateVerificationError](err) || isType[tls.RecordHeaderError](err) ||
+		isType[tls.AlertError](err) || isType[x509.HostnameError](err) ||
+		isType[x509.UnknownAuthorityError](err) || isType[x509.CertificateInvalidError](err)
+}
+
+func isType[T error](err error) bool {
+	_, ok := errors.AsType[T](err)
+	return ok
 }
 
 // readAPIKey reads the API key from its Secret through r.

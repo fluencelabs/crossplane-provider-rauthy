@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,6 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
 )
 
@@ -425,6 +430,107 @@ func TestRefusedWriteKeepsTheRecord(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestFailedWriteNamesNoAddress: Update's error, which the resource shows,
+// names no address or host of the Rauthy instance, though the transport's
+// error does: a refused connection names the IP and port dialled, a failed
+// lookup the host and the resolver, and a refused redirect where it pointed.
+// The provider log has the cause, and the write is recorded as unconfirmed
+// as before.
+func TestFailedWriteNamesNoAddress(t *testing.T) {
+	t.Parallel()
+	const refusingURL = "http://127.0.0.1:1"
+	lookupErr := fmt.Errorf(
+		"PUT /password_policy: %w",
+		&url.Error{Op: "Put", URL: "/password_policy", Err: &net.OpError{
+			Op: "dial", Net: "tcp",
+			Err: &net.DNSError{Err: "no such host", Name: "rauthy.internal", Server: "10.96.0.10:53", IsNotFound: true},
+		}},
+	)
+	for name, tc := range map[string]struct {
+		// fail makes the next PUT fail and returns the URL written to and
+		// what the error must not name.
+		fail func(t *testing.T, h *harness) (string, []string)
+		// api, when set, replaces the Rauthy client.
+		api func(context.Context, rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error)
+	}{
+		"connection refused": {fail: func(t *testing.T, h *harness) (string, []string) {
+			t.Helper()
+			if err := h.kube.Update(t.Context(), withVersion(h, providerConfig("default", refusingURL))); err != nil {
+				t.Fatal(err)
+			}
+			return refusingURL, []string{"127.0.0.1", "127.0.0.1:1"}
+		}},
+		"lookup failed": {
+			fail: func(_ *testing.T, h *harness) (string, []string) {
+				return h.f.srv.URL, []string{"rauthy.internal", "10.96.0.10"}
+			},
+			api: func(context.Context, rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error) { return nil, lookupErr },
+		},
+		"redirect refused": {fail: func(_ *testing.T, h *harness) (string, []string) {
+			h.f.failPut = http.StatusTemporaryRedirect
+			return h.f.srv.URL, []string{strings.TrimPrefix(h.f.srv.URL, "http://")}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			target, hidden := tc.fail(t, h)
+			cr := newPolicy("default", 0)
+			e := h.connect(t, cr)
+			if tc.api != nil {
+				passwordpolicy.SetAPI(e, tc.api)
+			}
+			_, err := e.Update(t.Context(), cr)
+			checkNoAddress(t, h, cr, err, target, hidden)
+		})
+	}
+}
+
+// checkNoAddress checks that err, from a write to target that failed, names
+// none of hidden, that the provider log names each, and that the write is
+// recorded as unconfirmed.
+func checkNoAddress(t *testing.T, h *harness, cr *v1alpha1.PasswordPolicy, err error, target string, hidden []string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("Update succeeded, want the failed write reported")
+	}
+	for _, s := range hidden {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("Update error %q names %q", err, s)
+		}
+		if !h.log.loggedContaining("error", s) {
+			t.Errorf("the provider log does not name %q", s)
+		}
+	}
+	want := v1alpha1.PasswordPolicyObservation{AppliedAt: new(metav1.NewTime(epoch))}
+	if !reflect.DeepEqual(cr.Status.AtProvider, want) {
+		t.Errorf("atProvider = %+v, want an unconfirmed write %+v", cr.Status.AtProvider, want)
+	}
+	if b := backendOf(t, target); cr.Status.Backend != b {
+		t.Errorf("backend = %q, want %q", cr.Status.Backend, b)
+	}
+}
+
+// TestRefusedWriteErrorIsRauthys: a 4xx names no address, so Update returns
+// Rauthy's refusal as it is.
+func TestRefusedWriteErrorIsRauthys(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	h.f.failPut = http.StatusBadRequest
+	err := h.update(t, cr)
+	apiErr, ok := errors.AsType[*rauthy.APIError](err)
+	if !ok || apiErr.StatusCode != http.StatusBadRequest || !rauthyconn.IsClientError(err) {
+		t.Fatalf("Update error = %v, want Rauthy's 400", err)
+	}
+	if !strings.HasSuffix(err.Error(), apiErr.Error()) {
+		t.Errorf("Update error = %q, want it to end in Rauthy's %q", err, apiErr)
+	}
+	if cr.Status.Backend != "" || !reflect.DeepEqual(cr.Status.AtProvider, v1alpha1.PasswordPolicyObservation{}) {
+		t.Errorf("a refused write was recorded: backend %q, atProvider %+v", cr.Status.Backend, cr.Status.AtProvider)
 	}
 }
 
