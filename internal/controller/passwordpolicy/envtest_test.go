@@ -151,6 +151,9 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 // TestEnvPausedPolicyIsNotWritten: with management policies enabled, as the
 // provider runs by default, a PasswordPolicy whose managementPolicies is the
 // empty list is paused: it is marked so and nothing is written to Rauthy.
+// The pause is crossplane-runtime's, which returns before Connect, so this
+// pins the runtime's behaviour under the provider's default flags; that the
+// provider itself accepts the empty list is TestManagementPoliciesExpected.
 func TestEnvPausedPolicyIsNotWritten(t *testing.T) {
 	const (
 		providerNS = "paused-system"
