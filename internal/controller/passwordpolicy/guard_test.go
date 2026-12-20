@@ -121,6 +121,13 @@ func TestSingletonGuard(t *testing.T) {
 			says:    "reason Timeout",
 			cause:   context.DeadlineExceeded.Error(),
 		},
+		"older, records this backend, its config read hits an API server timeout": {
+			other:   newPolicy("rival", hour),
+			setup:   unreadable(kerrors.NewTimeoutError("slow etcd", 1)),
+			refused: passwordpolicy.ErrSingletonUnknown,
+			says:    "reason Timeout",
+			cause:   "slow etcd",
+		},
 		"older, records this backend, its config read is canceled": {
 			other:   newPolicy("rival", hour),
 			setup:   unreadable(context.Canceled),
@@ -203,7 +210,6 @@ func checkGuard(t *testing.T, tc guardCase) {
 	}
 	// Whoever may see mine must not learn of a resource they may not read;
 	// only the provider's log names it.
-	key := kube.ObjectKeyFromObject(tc.other).String()
 	if strings.Contains(err.Error(), tc.other.Name) {
 		t.Errorf("error %q names the other PasswordPolicy", err)
 	}
@@ -213,8 +219,19 @@ func checkGuard(t *testing.T, tc guardCase) {
 	if tc.cause != "" && strings.Contains(err.Error(), tc.cause) {
 		t.Errorf("error %q repeats the failure %q behind it", err, tc.cause)
 	}
+	checkRefusalLog(t, h, tc, cr)
+}
+
+// checkRefusalLog checks that the provider's log names mine, the other
+// PasswordPolicy that blocks it and the failure behind the refusal.
+func checkRefusalLog(t *testing.T, h *harness, tc guardCase, cr *v1alpha1.PasswordPolicy) {
+	t.Helper()
+	key := kube.ObjectKeyFromObject(tc.other).String()
 	if !h.log.logged("recorded-by", key) || !h.log.logged("refused", kube.ObjectKeyFromObject(cr).String()) {
 		t.Errorf("the provider log %v does not name %s as the blocker of mine", h.log.entries, key)
+	}
+	if tc.cause != "" && !h.log.loggedContaining("error", tc.cause) {
+		t.Errorf("the provider log %v does not name the failure %q under error", h.log.entries, tc.cause)
 	}
 }
 

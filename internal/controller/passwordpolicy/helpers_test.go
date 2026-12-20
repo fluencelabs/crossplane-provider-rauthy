@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -182,6 +183,19 @@ func (l *recordedLog) logged(key string, value any) bool {
 	defer l.mu.Unlock()
 	for _, e := range l.entries {
 		if e.kv[key] == value {
+			return true
+		}
+	}
+	return false
+}
+
+// loggedContaining reports whether an Info entry has key set to a string that
+// contains substr.
+func (l *recordedLog) loggedContaining(key, substr string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, e := range l.entries {
+		if s, ok := e.kv[key].(string); ok && strings.Contains(s, substr) {
 			return true
 		}
 	}
