@@ -75,10 +75,11 @@ func (e *external) Observe(ctx context.Context, cr *v1alpha1.PasswordPolicy) (ma
 	}
 	want := request(&cr.Spec.ForProvider)
 	at := cr.Status.AtProvider
-	// A spec edit, such as a config moved away and back, bumps the
-	// generation, so the record of a write made before it is not trusted:
+	// A spec edit, such as spec.providerConfigRef moved away and back, bumps
+	// the generation, so the record of a write made before it is not trusted:
 	// another PasswordPolicy may have written the instance meanwhile and left
-	// no record of it since.
+	// no record of it since. Editing a ClusterProviderConfig's url away and
+	// back bumps nothing; superseded alone guards against that.
 	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt) &&
 		at.AppliedGeneration == cr.GetGeneration()
 	if upToDate {
@@ -137,7 +138,9 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	// policy and then fail, the client may time out after sending it, or the
 	// answer may not decode. Such a write is recorded as unconfirmed, like one
 	// Rauthy does not echo below: the cost is one more write from each
-	// PasswordPolicy that stops trusting its record.
+	// PasswordPolicy that stops trusting its record. A 3xx, which the client
+	// does not follow, was not applied, but is recorded as unconfirmed too, so
+	// that one rule covers every failure but a 4xx.
 	if err != nil {
 		// The transport's error names the instance's address; only the log
 		// gets it.

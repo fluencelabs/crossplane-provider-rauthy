@@ -73,8 +73,10 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 // older of the two, a write Rauthy did not confirm included. The
 // other one need not still point here or exist beyond its deletion
 // timestamp: its write stands until overwritten. A record that is gone, of a
-// resource deleted or written elsewhere since, is not seen here; a config
-// moved away and back bumps cr's generation, which Observe checks instead.
+// resource deleted or written elsewhere since, is not seen here. Moving cr's
+// own spec.providerConfigRef away and back bumps cr's generation, which
+// Observe checks instead; editing a ClusterProviderConfig's url away and back
+// bumps nothing, and then only this check guards cr's record.
 // Records are kept to the second, so a write in the same second counts as
 // later, and the guard then decides who writes again. This ordering assumes
 // the clocks of the provider replicas agree; a later write made within their
