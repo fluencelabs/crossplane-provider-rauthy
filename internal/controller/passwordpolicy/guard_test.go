@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,7 +37,9 @@ type guardCase struct {
 
 // TestSingletonGuard: a PasswordPolicy does not write while another one
 // manages the same Rauthy instance: the first to write keeps it, and of two
-// that both wrote the older one does.
+// that both wrote the older one does. One that records the instance blocks
+// even while it cannot write: paused, with no management policies, or with no
+// API key to send.
 func TestSingletonGuard(t *testing.T) {
 	t.Parallel()
 	const hour = time.Hour
@@ -166,6 +170,31 @@ func TestSingletonGuard(t *testing.T) {
 				recorded(h, other)
 				other.Spec.ProviderConfigReference = nil
 			},
+		},
+		"older, records this backend, paused": {
+			other: newPolicy("rival", hour, func(cr *v1alpha1.PasswordPolicy) {
+				cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconciliationPaused: "true"})
+			}),
+			setup:   recorded,
+			refused: passwordpolicy.ErrSingleton,
+		},
+		"older, records this backend, managementPolicies []": {
+			other: newPolicy("rival", hour, func(cr *v1alpha1.PasswordPolicy) {
+				cr.Spec.ManagementPolicies = xpv2.ManagementPolicies{}
+			}),
+			setup:   recorded,
+			refused: passwordpolicy.ErrSingleton,
+		},
+		"older, records this backend, its config names a missing API key secret": {
+			other: newPolicy("rival", hour),
+			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
+				recorded(h, other)
+				pc := providerConfig("keyless", h.f.srv.URL)
+				pc.Spec.Credentials.SecretRef.Name = "missing"
+				mustCreate(t, h.kube, pc)
+				other.Spec.ProviderConfigReference.Name = "keyless"
+			},
+			refused: passwordpolicy.ErrSingleton,
 		},
 		"older, another namespace, records this backend": {
 			other: newPolicy("rival", hour, func(cr *v1alpha1.PasswordPolicy) { cr.Namespace = "elsewhere" }),
