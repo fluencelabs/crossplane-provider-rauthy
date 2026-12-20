@@ -210,7 +210,9 @@ holds".
   the whole policy again, if the guard below lets it. Any spec edit, such as
   a `providerConfigRef` moved away and back, bumps the generation, so the
   resource writes again even when another `PasswordPolicy` wrote the instance
-  meanwhile and has since been deleted or moved on. Editing the
+  meanwhile and has since been deleted or moved on. Without a spec edit the
+  resource does not see such a write once the other record is gone, and
+  writes again at the next resync. Editing the
   `ClusterProviderConfig` URL away and back does not change the resource's
   generation, so that is not caught this way. A write Rauthy accepts without
   returning the policy it applied is recorded with `appliedAt` and
