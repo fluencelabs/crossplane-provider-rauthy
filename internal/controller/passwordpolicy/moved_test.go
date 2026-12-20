@@ -96,8 +96,11 @@ func TestRefusedMoveDropsTheRecord(t *testing.T) {
 				wantErr(t, err, want)
 			}
 			if x.Status.Backend != "" || !reflect.DeepEqual(x.Status.AtProvider, v1alpha1.PasswordPolicyObservation{}) {
-				t.Errorf("status after the refused write to B = backend %q, atProvider %+v, want the record of A dropped",
-					x.Status.Backend, x.Status.AtProvider)
+				t.Errorf(
+					"status after the refused write to B = backend %q, atProvider %+v, want the record of A dropped",
+					x.Status.Backend,
+					x.Status.AtProvider,
+				)
 			}
 			// The reconciler persists status after a failed Update too.
 			save(t, h, x)
