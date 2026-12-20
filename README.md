@@ -628,7 +628,7 @@ message, since a gateway in front of Rauthy can send the same JSON shape with
 a message naming hosts; one redirected, or answered without such a code, such
 as by a gateway's error page, shows only the status. A redirect whose `Location` does
 not parse shows reason `Unknown`. The provider log has the cause, or the
-message of an answer. `issuerURL` is the issuer published to consumers; it defaults to
+message of an answer, or its code when it carried no message. `issuerURL` is the issuer published to consumers; it defaults to
 `url` with the `/auth/v1/` path, including the trailing slash reported by
 discovery. This is only right when consumers reach Rauthy at
 the same address as the provider.
