@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -136,7 +138,7 @@ func TestRefusedMoveDropsTheRecord(t *testing.T) {
 // in between Y writes A through a config of its own. The edit bumps no
 // generation of X, so X's record of A still matches in hash, age and
 // generation; only Y's later record of A tells that A holds Y's policy, so X
-// does not report up to date.
+// reports neither up to date nor Ready, while Y stays Ready.
 func TestLaterWriteSupersedes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -164,11 +166,24 @@ func TestLaterWriteSupersedes(t *testing.T) {
 		t.Fatalf("X's generation moved from %d to %d, want only the config edited",
 			x.Status.AtProvider.AppliedGeneration, x.GetGeneration())
 	}
+	wantReady(t, x, "X before Observe", corev1.ConditionTrue)
 	if h.observe(t, x).ResourceUpToDate {
 		t.Error("X reports up to date, but Y wrote A after it")
 	}
+	wantReady(t, x, "X, superseded by Y", corev1.ConditionFalse)
 	if !h.observe(t, y).ResourceUpToDate {
 		t.Error("Y, which wrote A last, does not report up to date")
+	}
+	wantReady(t, y, "Y, which wrote A last", corev1.ConditionTrue)
+}
+
+// wantReady checks that cr's Ready condition has status, and that a False
+// one is Unavailable; who names cr in the failure.
+func wantReady(t *testing.T, cr *v1alpha1.PasswordPolicy, who string, status corev1.ConditionStatus) {
+	t.Helper()
+	c := ready(cr)
+	if c.Status != status || status == corev1.ConditionFalse && c.Reason != xpv2.ReasonUnavailable {
+		t.Errorf("%s: Ready = %s (%s), want %s", who, c.Status, c.Reason, status)
 	}
 }
 
@@ -187,9 +202,9 @@ func setURL(t *testing.T, h *harness, name, url string) {
 
 // TestOtherRecordsThatDoNotSupersede: X wrote instance A. Another
 // PasswordPolicy's later write to another instance, or a record of A without
-// a write time, says nothing of what A holds, so X stays up to date; a later
-// write to A does not, nor one in the same second, even one made earlier
-// within that second, nor one by a resource being deleted.
+// a write time, says nothing of what A holds, so X stays up to date and Ready;
+// a later write to A does not leave it so, nor one in the same second, even
+// one made earlier within that second, nor one by a resource being deleted.
 func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 	t.Parallel()
 	later := metav1.NewTime(epoch.Add(time.Minute))
@@ -243,6 +258,7 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 			if err := h.kube.Get(t.Context(), kube.ObjectKeyFromObject(x), x); err != nil {
 				t.Fatal(err)
 			}
+			wantReady(t, x, "X after its write", corev1.ConditionTrue)
 
 			y := newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
 				cr.Status.Backend = tc.backend(h)
@@ -262,8 +278,18 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 			if got := h.observe(t, x).ResourceUpToDate; got != tc.upToDate {
 				t.Errorf("X up to date = %t, want %t", got, tc.upToDate)
 			}
+			wantReady(t, x, "X after Observe", readyWhen(tc.upToDate))
 		})
 	}
+}
+
+// readyWhen is the Ready status Observe leaves on a resource that it finds up
+// to date or not.
+func readyWhen(upToDate bool) corev1.ConditionStatus {
+	if upToDate {
+		return corev1.ConditionTrue
+	}
+	return corev1.ConditionFalse
 }
 
 // TestMoveAwayAndReturnRewrites: X writes instance A; its config moves to B,
@@ -354,9 +380,11 @@ func TestUnechoedWriteSupersedes(t *testing.T) {
 	save(t, h, x)
 	h.f.emptyPut = 0
 
+	wantReady(t, y, "Y before Observe", corev1.ConditionTrue)
 	if h.observe(t, y).ResourceUpToDate {
 		t.Error("Y reports up to date, but X wrote A after it")
 	}
+	wantReady(t, y, "Y, superseded by X", corev1.ConditionFalse)
 	if h.observe(t, x).ResourceUpToDate {
 		t.Error("X reports up to date on a write Rauthy did not confirm")
 	}
@@ -422,9 +450,11 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy), class st
 	// The reconciler persists status after a failed Update too.
 	save(t, h, x)
 
+	wantReady(t, y, "Y before Observe", corev1.ConditionTrue)
 	if h.observe(t, y).ResourceUpToDate {
 		t.Error("Y reports up to date, but X may have written A after it")
 	}
+	wantReady(t, y, "Y, superseded by X", corev1.ConditionFalse)
 	if h.observe(t, x).ResourceUpToDate {
 		t.Error("X reports up to date on a write that failed")
 	}
