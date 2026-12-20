@@ -216,7 +216,10 @@ holds".
   returning the policy it applied is recorded with `appliedAt` and
   `status.backend` but no `appliedHash` or `policy`: the resource retries it,
   and other `PasswordPolicy` objects stop trusting their own records of that
-  instance. A rewrite of the same policy changes nothing in Rauthy beyond
+  instance. A failed write is recorded the same way, since Rauthy may have
+  applied it: it may store the policy and then fail, the provider may time out
+  after sending it, or the answer may not be readable, and no error proves
+  that none of the client's attempts reached Rauthy. A rewrite of the same policy changes nothing in Rauthy beyond
   storing it again; it does not touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write
   as an out-of-date resource, so every resync goes through its update path:
