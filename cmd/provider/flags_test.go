@@ -16,7 +16,7 @@ func TestParseFlags(t *testing.T) {
 		want passwordpolicy.Options
 		bad  bool
 	}{
-		"defaults": {want: passwordpolicy.Options{Resync: time.Hour}},
+		"defaults": {want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync}},
 		"resync 5m": {
 			args: []string{"--password-policy-resync=5m"},
 			want: passwordpolicy.Options{Resync: 5 * time.Minute},
@@ -26,7 +26,7 @@ func TestParseFlags(t *testing.T) {
 		"resync not a duration": {args: []string{"--password-policy-resync=soon"}, bad: true},
 		"namespace": {
 			args: []string{"--password-policy-namespace=rauthy"},
-			want: passwordpolicy.Options{Resync: time.Hour, Namespace: "rauthy"},
+			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync, Namespace: "rauthy"},
 		},
 	}
 	for name, tc := range cases {

@@ -84,7 +84,7 @@ func parseFlags(args []string) (flags, error) {
 	app.Flag("password-policy-resync", "How long a PasswordPolicy written to Rauthy is trusted before it is "+
 		"written again with an unchanged spec. Rauthy does not let an API key read the policy, so this rewrite "+
 		"is what undoes a change made in Rauthy.").
-		Default("1h").DurationVar(&f.passwordPolicyResync)
+		Default(passwordpolicy.DefaultResync.String()).DurationVar(&f.passwordPolicyResync)
 	app.Flag("password-policy-namespace", "The only namespace whose PasswordPolicies are written to Rauthy; a "+
 		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy.").
 		Default("").StringVar(&f.passwordPolicyNamespace)
