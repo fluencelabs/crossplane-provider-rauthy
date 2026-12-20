@@ -67,7 +67,7 @@ func Kind() mrsetup.Kind {
 func Setup(mgr ctrl.Manager, o controller.Options, po Options) error {
 	k := Kind()
 	return mrsetup.Setup(mgr, o, k,
-		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](newConnector(mgr, po, mrsetup.Logger(o, k))),
+		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](connectorFor(mgr, po, mrsetup.Logger(o, k))),
 	)
 }
 
@@ -76,6 +76,12 @@ type clients interface {
 	GetClient() kube.Client
 	GetAPIReader() kube.Reader
 }
+
+// connectorFor is newConnector; tests replace it to see the Options Setup
+// was given.
+//
+//nolint:gochecknoglobals // A test seam.
+var connectorFor = newConnector
 
 // newConnector builds the Connector Setup uses. It reads through the
 // manager's uncached reader, so the guard sees a write another reconcile
