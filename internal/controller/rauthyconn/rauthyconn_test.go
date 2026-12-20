@@ -451,26 +451,43 @@ func answered(t *testing.T, status int, body string) error {
 // TestShownErrorOnAnswers: an answer as rauthy-go parses it off the wire
 // without one of Rauthy's own error codes, a gateway's JSON error, whose
 // error key rauthy-go takes as the code, or Rauthy's own plain-text 400, keeps
-// only its method, path and status. One of Rauthy's errors carrying data,
-// which rauthy-go reads as neither code nor message, comes back as it is.
+// only its method, path and status, and points to the provider log for what
+// rauthy-go makes of it there: the message, or the code when there is no
+// message. One of Rauthy's errors carrying data, which rauthy-go reads as
+// neither code nor message, comes back as it is.
 func TestShownErrorOnAnswers(t *testing.T) {
 	t.Parallel()
-	const replaced = "the answer carried no Rauthy error code; the provider log has its body"
+	const (
+		noCode      = "the answer carried no Rauthy error code; the provider log has its "
+		withMessage = noCode + "message"
+		withCode    = noCode + "code"
+	)
 	for name, tc := range map[string]struct {
 		status int
 		body   string
 		// kept is whether the very error comes back.
 		kept bool
+		// replaced is the message shown in place of the answer's own.
+		replaced string
 	}{
 		"gateway JSON with a message": {
-			status: http.StatusBadGateway,
-			body:   `{"error":"Bad Gateway","message":"Connection refused: rauthy-svc.auth.svc/10.1.2.3:8080"}`,
+			status:   http.StatusBadGateway,
+			body:     `{"error":"Bad Gateway","message":"Connection refused: rauthy-svc.auth.svc/10.1.2.3:8080"}`,
+			replaced: withMessage,
 		},
 		"gateway JSON with only an error": {
-			status: http.StatusBadGateway, body: `{"error":"rauthy-svc:8080 unreachable"}`,
+			status: http.StatusBadGateway, body: `{"error":"rauthy-svc:8080 unreachable"}`, replaced: withCode,
 		},
 		"Actix plain text": {
 			status: http.StatusBadRequest, body: "Json deserialize error: unknown field `rauthy-svc:8080`",
+			replaced: withMessage,
+		},
+		"foreign code with a message": {
+			status: http.StatusTeapot, body: `{"error":"Teapot","message":"brewed at 10.1.2.3:8080"}`,
+			replaced: withMessage,
+		},
+		"foreign code without a message": {
+			status: http.StatusTeapot, body: `{"error":"Teapot"}`, replaced: withCode,
 		},
 		"Rauthy error carrying data": {
 			status: http.StatusTooManyRequests, kept: true,
@@ -489,8 +506,9 @@ func TestShownErrorOnAnswers(t *testing.T) {
 			}
 			apiErr, ok := errors.AsType[*rauthy.APIError](got)
 			if !ok || apiErr.Method != http.MethodPut || apiErr.Path != "/password_policy" ||
-				apiErr.StatusCode != tc.status || apiErr.ErrorCode != "" || apiErr.Message != replaced {
-				t.Errorf("ShownError(%q) = %q, want only its method, path and status", err, got)
+				apiErr.StatusCode != tc.status || apiErr.ErrorCode != "" || apiErr.Message != tc.replaced {
+				t.Errorf("ShownError(%q) = %q, want only its method, path and status, and %q",
+					err, got, tc.replaced)
 			}
 			for _, part := range []string{"rauthy-svc", "10.1.2.3", "8080"} {
 				if strings.Contains(got.Error(), part) {

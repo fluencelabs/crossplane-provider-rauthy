@@ -221,7 +221,8 @@ func isRauthyErrorCode(code string) bool {
 // Canceled, DNSFailure, ConnectionRefused, ConnectionReset, TLSFailure,
 // UndecodableResponse or Unknown. A redirect whose Location does not parse
 // fails before there is a response, so it is shown as reason Unknown. The
-// provider log has the cause, or the message of an answer. The result is for
+// provider log has the cause, or the message of an answer, or its code when
+// it carried no message. The result is for
 // display and status only: it drops rauthy-go's not-found flag, so it must not
 // be classified with rauthy.IsNotFound; classify the original err.
 func ShownError(err error) error {
@@ -239,8 +240,10 @@ func ShownError(err error) error {
 		return answerWithout(apiErr, apiErr.ErrorCode, message)
 	case ok && apiErr.ErrorCode == "" && apiErr.Message == "":
 		return err
+	case ok && apiErr.Message != "":
+		return answerWithout(apiErr, "", "the answer carried no Rauthy error code; the provider log has its message")
 	case ok:
-		return answerWithout(apiErr, "", "the answer carried no Rauthy error code; the provider log has its body")
+		return answerWithout(apiErr, "", "the answer carried no Rauthy error code; the provider log has its code")
 	}
 	return fmt.Errorf("%w with reason %s; the provider log has the cause", ErrRequestFailed, failureClass(err))
 }
