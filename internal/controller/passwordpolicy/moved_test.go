@@ -131,35 +131,54 @@ func TestRefusedMoveDropsTheRecord(t *testing.T) {
 	}
 }
 
-// TestLaterWriteSupersedes: X writes instance A, its config moves to B and
-// back before X is reconciled again, and in between Y writes A. Both then
-// hold a fresh record of A, but only Y's write is the policy A holds, so X
+// TestLaterWriteSupersedes: X writes instance A, the url of its
+// ClusterProviderConfig moves to B and back before X is reconciled again, and
+// in between Y writes A through a config of its own. The edit bumps no
+// generation of X, so X's record of A still matches in hash, age and
+// generation; only Y's later record of A tells that A holds Y's policy, so X
 // does not report up to date.
 func TestLaterWriteSupersedes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	mustCreate(t, h.kube, providerConfig("b", h.f.srv.URL+"/b"))
+	mustCreate(t, h.kube, providerConfig("a", h.f.srv.URL))
 	x := newPolicy("x", time.Hour)
 	mustCreate(t, h.kube, x.DeepCopy())
 	h.mustUpdate(t, x)
-	x.Spec.ProviderConfigReference.Name = "b"
 	save(t, h, x)
+	setURL(t, h, "default", h.f.srv.URL+"/b")
 
 	h.clock.Step(time.Minute)
 	y := newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Spec.ProviderConfigReference.Name = "a"
 		cr.Spec.ForProvider.ValidDays = new(int32(30))
 	})
 	mustCreate(t, h.kube, y.DeepCopy())
 	h.mustUpdate(t, y)
 	save(t, h, y)
 
-	x.Spec.ProviderConfigReference.Name = "default"
-	save(t, h, x)
+	setURL(t, h, "default", h.f.srv.URL)
+	if x.Status.AtProvider.AppliedGeneration != x.GetGeneration() {
+		t.Fatalf("X's generation moved from %d to %d, want only the config edited",
+			x.Status.AtProvider.AppliedGeneration, x.GetGeneration())
+	}
 	if h.observe(t, x).ResourceUpToDate {
 		t.Error("X reports up to date, but Y wrote A after it")
 	}
 	if !h.observe(t, y).ResourceUpToDate {
 		t.Error("Y, which wrote A last, does not report up to date")
+	}
+}
+
+// setURL points the ClusterProviderConfig name at url.
+func setURL(t *testing.T, h *harness, name, url string) {
+	t.Helper()
+	pc := &v1alpha1.ClusterProviderConfig{}
+	if err := h.kube.Get(t.Context(), kube.ObjectKey{Name: name}, pc); err != nil {
+		t.Fatal(err)
+	}
+	pc.Spec.URL = url
+	if err := h.kube.Update(t.Context(), pc); err != nil {
+		t.Fatal(err)
 	}
 }
 
