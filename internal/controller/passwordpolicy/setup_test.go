@@ -2,6 +2,7 @@ package passwordpolicy_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
@@ -34,15 +35,21 @@ func (m manager) GetAPIReader() kube.Reader { return m.reader }
 
 // TestConnectorReadsUncached: the Connector Setup builds reads the guard's
 // PasswordPolicies and configs through the manager's uncached reader, so a
-// write another reconcile recorded a moment ago is seen.
+// write another reconcile recorded a moment ago is seen, and it keeps the
+// allowed namespace and resync interval of the Options.
 func TestConnectorReadsUncached(t *testing.T) {
 	t.Parallel()
 	m := manager{client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}
-	c := passwordpolicy.NewConnector(m, passwordpolicy.Options{Namespace: "rauthy"}, logging.NewNopLogger())
+	po := passwordpolicy.Options{Namespace: "rauthy", Resync: 7 * time.Minute}
+	c := passwordpolicy.NewConnector(m, po, logging.NewNopLogger())
 	if c.Reader != m.reader {
 		t.Error("Connector.Reader is not the manager's API reader")
 	}
 	if c.Kube != m.client {
 		t.Error("Connector.Kube is not the manager's client")
+	}
+	if c.Namespace != po.Namespace || c.Resync != po.Resync {
+		t.Errorf("Connector has namespace %q and resync %v, want the Options' %q and %v",
+			c.Namespace, c.Resync, po.Namespace, po.Resync)
 	}
 }

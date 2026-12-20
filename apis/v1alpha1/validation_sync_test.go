@@ -1,7 +1,6 @@
 package v1alpha1_test
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -11,6 +10,8 @@ import (
 	"github.com/fluencelabs/rauthy-go"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
 )
 
 // The Client CRD transcribes Rauthy's validation rules into markers. rauthy-go
@@ -27,18 +28,7 @@ func clientSchema(t *testing.T) *apiextensionsv1.JSONSchemaProps {
 // CRD in file under package/crds.
 func crdSchema(t *testing.T, file string) *apiextensionsv1.JSONSchemaProps {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "package", "crds", file))
-	if err != nil {
-		t.Fatalf("read the CRD %s: %v", file, err)
-	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	if err = yaml.Unmarshal(raw, &crd); err != nil {
-		t.Fatalf("parse the CRD %s: %v", file, err)
-	}
-	if len(crd.Spec.Versions) != 1 {
-		t.Fatalf("the CRD %s has %d versions, want 1", file, len(crd.Spec.Versions))
-	}
-	return crd.Spec.Versions[0].Schema.OpenAPIV3Schema
+	return crdadmit.Schema(t, filepath.Join("..", "..", "package", "crds", file))
 }
 
 func clientForProvider(t *testing.T) map[string]apiextensionsv1.JSONSchemaProps {

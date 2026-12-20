@@ -1,21 +1,14 @@
 package v1alpha1_test
 
 import (
-	"context"
 	"maps"
 	"testing"
 
-	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/model"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	celconfig "k8s.io/apiserver/pkg/apis/cel"
-	"k8s.io/apiserver/pkg/cel/common"
+
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
 )
 
 // admit validates a Client spec.forProvider against the generated CRD schema
@@ -35,37 +28,7 @@ func admitObject(t *testing.T, obj, old map[string]any) field.ErrorList {
 // does: on create when old is nil, as an update of old otherwise.
 func admitAgainst(t *testing.T, s *apiextensionsv1.JSONSchemaProps, obj, old map[string]any) field.ErrorList {
 	t.Helper()
-	var internal apiextensions.JSONSchemaProps
-	if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(
-		s, &internal, nil); err != nil {
-		t.Fatalf("convert the schema: %v", err)
-	}
-	v, _, err := validation.NewSchemaValidator(&internal)
-	if err != nil {
-		t.Fatalf("build the schema validator: %v", err)
-	}
-	structural, err := schema.NewStructural(&internal)
-	if err != nil {
-		t.Fatalf("build the structural schema: %v", err)
-	}
-	// The API server prunes non-nullable nulls before schema and CEL validation.
-	defaulting.PruneNonNullableNullsWithoutDefaults(obj, structural)
-	var errs field.ErrorList
-	var opts []cel.Option
-	if old == nil {
-		errs = validation.ValidateCustomResource(nil, obj, v)
-	} else {
-		correlation := common.NewCorrelatedObject(obj, old, &model.Structural{Structural: structural})
-		errs = validation.ValidateCustomResourceUpdate(nil, obj, old, v, validation.WithRatcheting(correlation))
-		opts = append(opts, cel.WithRatcheting(correlation))
-	}
-	if rules := cel.NewValidator(structural, true, celconfig.PerCallLimit); rules != nil {
-		celErrs, _ := rules.Validate(
-			context.Background(), nil, structural, obj, old, celconfig.RuntimeCELCostBudget, opts...,
-		)
-		errs = append(errs, celErrs...)
-	}
-	return errs
+	return crdadmit.Validate(t, s, obj, old)
 }
 
 func forProviderObject(fp map[string]any) map[string]any {
@@ -332,41 +295,11 @@ func TestCRDPasswordPolicyRefusesConnectionSecret(t *testing.T) {
 	}
 }
 
-// The policy is only ever written, so management policies without Update
-// would leave the resource doing nothing, and a set crossplane-runtime does
-// not support would only fail at reconcile. The CRD admits exactly the
-// supported sets that include Update, in any order, and the empty list, which
-// pauses the resource.
-func TestCRDPasswordPolicyRequiresUpdate(t *testing.T) {
+// Leaving managementPolicies out admits the resource: it defaults to [*].
+// Which sets are admitted is pinned against the controller by
+// TestManagementPoliciesMatchTheCRD in internal/controller/passwordpolicy.
+func TestCRDPasswordPolicyDefaultPolicies(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name       string
-		policies   []any
-		wantErrors bool
-	}{
-		{"all", []any{"*"}, false},
-		{"pause", []any{}, false},
-		{"full set", []any{"Observe", "Create", "Update", "LateInitialize", "Delete"}, false},
-		{"full set reordered", []any{"Delete", "LateInitialize", "Update", "Create", "Observe"}, false},
-		{"no late initialize", []any{"Observe", "Create", "Update", "Delete"}, false},
-		{"no delete", []any{"Observe", "Create", "Update", "LateInitialize"}, false},
-		{"no delete, no late initialize", []any{"Observe", "Create", "Update"}, false},
-		{"observe and update", []any{"Observe", "Update"}, false},
-		{"observe, update and late initialize", []any{"Observe", "Update", "LateInitialize"}, false},
-		{"update only", []any{"Update"}, true},
-		{"observe, update and delete", []any{"Observe", "Update", "Delete"}, true},
-		{"observe, update, late initialize and delete", []any{"Observe", "Update", "LateInitialize", "Delete"}, true},
-		{"all and observe", []any{"*", "Observe"}, true},
-		{"everything but update", []any{"Observe", "Create", "Delete", "LateInitialize"}, true},
-		{"observe only", []any{"Observe"}, true},
-	}
-	for _, c := range cases {
-		spec := map[string]any{"forProvider": passwordPolicy(nil), "managementPolicies": c.policies}
-		errs := admitPasswordPolicySpec(t, spec)
-		if got := len(errs) != 0; got != c.wantErrors {
-			t.Errorf("%s: errors %v, want rejected=%t", c.name, errs, c.wantErrors)
-		}
-	}
 	if errs := admitPasswordPolicySpec(t, map[string]any{"forProvider": passwordPolicy(nil)}); len(errs) != 0 {
 		t.Errorf("no managementPolicies: rejected %v", errs)
 	}

@@ -235,6 +235,28 @@ func checkRefusalLog(t *testing.T, h *harness, tc guardCase, cr *v1alpha1.Passwo
 	}
 }
 
+// TestSingletonGuardSkipsItself: the stored copy of the resource being
+// written records this Rauthy instance while the copy in hand does not yet,
+// as after a status update the reconcile has not seen. The guard does not
+// take the stored copy for another resource.
+func TestSingletonGuardSkipsItself(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	stored := newPolicy("mine", 0, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Status.Backend = backendOf(t, h.f.srv.URL)
+	})
+	mustCreate(t, h.kube, stored)
+	cr := stored.DeepCopy()
+	cr.Status.Backend = ""
+	err := h.update(t, cr)
+	if err != nil {
+		t.Fatalf("Update = %v, want the write", err)
+	}
+	if n := h.f.count(http.MethodPut); n != 1 {
+		t.Errorf("%d PUTs, want 1", n)
+	}
+}
+
 // TestSingletonGuardListFails: when the guard cannot list PasswordPolicies,
 // nothing is written.
 func TestSingletonGuardListFails(t *testing.T) {

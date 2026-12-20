@@ -15,23 +15,26 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/ratelimiter"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
 )
 
-// The test below runs the controller as Setup builds it against a real
+// The test below runs the controller as SetupGated builds it against a real
 // kube-apiserver and etcd started by envtest, with the CRDs from package/crds
 // installed, and the fake Rauthy. Run it with `make test.envtest`.
 
@@ -165,7 +168,8 @@ func startManager(t *testing.T, po passwordpolicy.Options) {
 	}
 	flags := &feature.Flags{}
 	flags.Enable(feature.EnableBetaManagementPolicies)
-	if err = passwordpolicy.Setup(mgr, controller.Options{
+	if err = passwordpolicy.SetupGated(mgr, controller.Options{
+		Gate:                    openGate{},
 		Logger:                  logging.NewNopLogger(),
 		MaxConcurrentReconciles: 2,
 		PollInterval:            time.Second,
@@ -186,7 +190,40 @@ func startManager(t *testing.T, po passwordpolicy.Options) {
 	if !mgr.GetCache().WaitForCacheSync(ctx) {
 		t.Fatal("the manager's cache did not sync")
 	}
+	eventually(t, "the controller to start one worker", func() bool { return workers(t) == 1 })
 }
+
+// workers is the number of workers the PasswordPolicy controller started, as
+// controller-runtime reports it; -1 before it reports.
+func workers(t *testing.T) float64 {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	name := managed.ControllerName(passwordpolicy.Kind().GroupKind())
+	for _, f := range families {
+		if f.GetName() != "controller_runtime_max_concurrent_reconciles" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "controller" && l.GetValue() == name {
+					return m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	return -1
+}
+
+// openGate is a gate whose CRDs are all present: it sets a controller up at
+// once, as the provider's gate does once the CRD is established.
+type openGate struct{}
+
+func (openGate) Register(setup func(), _ ...schema.GroupVersionKind) { setup() }
+
+func (openGate) Set(schema.GroupVersionKind, bool) bool { return true }
 
 // get reads cr from the API server; nil once it is gone.
 func get(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy) *v1alpha1.PasswordPolicy {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,10 +14,12 @@ import (
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/fluencelabs/rauthy-go"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
 )
 
 // TestUpdateWritesTheWholePolicy: the PUT carries every field, null for
@@ -213,59 +217,68 @@ func TestRepeatedWriteIsIdentical(t *testing.T) {
 	}
 }
 
-// TestManagementPolicies: Observe admits exactly the sets the CRD admits:
-// [*] or [] (pause), or Observe and Update with any of Create and
-// LateInitialize, and Delete only with Create.
-func TestManagementPolicies(t *testing.T) {
+// TestManagementPoliciesMatchTheCRD: for every subset of the management
+// actions, in either order, Observe refuses exactly the sets the CRD's CEL
+// rules refuse, so no admitted resource fails at reconcile and no set the
+// controller handles is kept out by admission.
+func TestManagementPoliciesMatchTheCRD(t *testing.T) {
 	t.Parallel()
-	const (
-		all = xpv2.ManagementActionAll
-		o   = xpv2.ManagementActionObserve
-		u   = xpv2.ManagementActionUpdate
-		c   = xpv2.ManagementActionCreate
-		li  = xpv2.ManagementActionLateInitialize
-		d   = xpv2.ManagementActionDelete
-	)
-	cases := map[string]struct {
-		policies xpv2.ManagementPolicies
-		ok       bool
-	}{
-		"all":                            {xpv2.ManagementPolicies{all}, true},
-		"all twice":                      {xpv2.ManagementPolicies{all, all}, true},
-		"none, paused":                   {xpv2.ManagementPolicies{}, true},
-		"observe+update":                 {xpv2.ManagementPolicies{o, u}, true},
-		"update+observe":                 {xpv2.ManagementPolicies{u, o}, true},
-		"observe+update+create":          {xpv2.ManagementPolicies{o, u, c}, true},
-		"observe+update+lateinit":        {xpv2.ManagementPolicies{o, u, li}, true},
-		"observe+update+create+delete":   {xpv2.ManagementPolicies{o, u, c, d}, true},
-		"all but all":                    {xpv2.ManagementPolicies{o, u, c, li, d}, true},
-		"observe only":                   {xpv2.ManagementPolicies{o}, false},
-		"update only":                    {xpv2.ManagementPolicies{u}, false},
-		"everything but update":          {xpv2.ManagementPolicies{o, c, d, li}, false},
-		"observe+update+delete":          {xpv2.ManagementPolicies{o, u, d}, false},
-		"observe+update+lateinit+delete": {xpv2.ManagementPolicies{o, u, li, d}, false},
-		"all+observe":                    {xpv2.ManagementPolicies{all, o}, false},
+	crd := filepath.Join("..", "..", "..", "package", "crds", "rauthy.fluence.dev_passwordpolicies.yaml")
+	s := crdadmit.Schema(t, crd)
+	actions := []xpv2.ManagementAction{
+		xpv2.ManagementActionAll,
+		xpv2.ManagementActionObserve,
+		xpv2.ManagementActionCreate,
+		xpv2.ManagementActionUpdate,
+		xpv2.ManagementActionLateInitialize,
+		xpv2.ManagementActionDelete,
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) {
-				cr.Spec.ManagementPolicies = tc.policies
-			})
-			_, err := h.connect(t, cr).Observe(context.Background(), cr)
-			if tc.ok != (err == nil) {
-				t.Fatalf("Observe error = %v, want refused %t", err, !tc.ok)
+	h := newHarness(t)
+	for set := range 1 << len(actions) {
+		var p xpv2.ManagementPolicies
+		for i, a := range actions {
+			if set&(1<<i) != 0 {
+				p = append(p, a)
 			}
-			if !tc.ok {
-				if !strings.Contains(err.Error(), "are not supported") {
-					t.Errorf("error = %v, want it to say the policies are not supported", err)
-				}
-				if c := ready(cr); c.Status != corev1.ConditionFalse {
-					t.Errorf("Ready = %v, want False", c)
-				}
-			}
-		})
+		}
+		checkPolicies(t, h, s, p)
+		reversed := slices.Clone(p)
+		slices.Reverse(reversed)
+		checkPolicies(t, h, s, reversed)
+	}
+}
+
+// checkPolicies compares what the CRD and Observe say about p.
+func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) {
+	t.Helper()
+	listed := make([]any, len(p))
+	for i, a := range p {
+		listed[i] = string(a)
+	}
+	obj := map[string]any{
+		"apiVersion": "rauthy.fluence.dev/v1alpha1",
+		"kind":       "PasswordPolicy",
+		"metadata":   map[string]any{"name": "default", "namespace": "rauthy"},
+		"spec": map[string]any{
+			"forProvider":        map[string]any{"lengthMin": int64(8), "lengthMax": int64(128)},
+			"managementPolicies": listed,
+		},
+	}
+	admitted := len(crdadmit.Validate(t, s, obj, nil)) == 0
+	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) { cr.Spec.ManagementPolicies = p })
+	_, err := h.connect(t, cr).Observe(context.Background(), cr)
+	if admitted != (err == nil) {
+		t.Errorf("%v: admitted %t, but Observe error = %v", p, admitted, err)
+		return
+	}
+	if err == nil {
+		return
+	}
+	if !strings.Contains(err.Error(), "are not supported") {
+		t.Errorf("%v: error = %v, want it to say the policies are not supported", p, err)
+	}
+	if c := ready(cr); c.Status != corev1.ConditionFalse {
+		t.Errorf("%v: Ready = %v, want False", p, c)
 	}
 }
 
