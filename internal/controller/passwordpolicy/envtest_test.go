@@ -20,6 +20,8 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -143,6 +145,59 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 		if !strings.HasPrefix(c, "PUT ") {
 			t.Errorf("Rauthy saw %q, want only PUTs", c)
 		}
+	}
+}
+
+// TestEnvPausedPolicyIsNotWritten: with management policies enabled, as the
+// provider runs by default, a PasswordPolicy whose managementPolicies is the
+// empty list is paused: it is marked so and nothing is written to Rauthy.
+func TestEnvPausedPolicyIsNotWritten(t *testing.T) {
+	const (
+		providerNS = "paused-system"
+		policyNS   = "paused"
+	)
+	kc, err := kube.New(envCfg, kube.Options{Scheme: scheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeRauthy(t)
+	for _, ns := range []string{providerNS, policyNS} {
+		mustCreate(t, kc, &corev1.Namespace{Name: ns})
+	}
+	secret := apiKeySecret()
+	secret.Namespace = providerNS
+	mustCreate(t, kc, secret)
+	pc := providerConfig("paused", f.srv.URL)
+	pc.Spec.Credentials.SecretRef.Namespace = providerNS
+	mustCreate(t, kc, pc)
+	startManager(t, passwordpolicy.Options{Resync: 5 * time.Second, Namespace: policyNS})
+
+	cr := envPolicy(policyNS, "paused", 12)
+	cr.Spec.ProviderConfigReference.Name = "paused"
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The typed client leaves an empty list out, and the CRD would default it.
+	obj := &unstructured.Unstructured{Object: u}
+	obj.SetGroupVersionKind(v1alpha1.PasswordPolicyGroupVersionKind)
+	if err = unstructured.SetNestedSlice(obj.Object, []any{}, "spec", "managementPolicies"); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, kc, obj)
+	if mp := get(t, kc, cr).Spec.ManagementPolicies; len(mp) != 0 {
+		t.Fatalf("managementPolicies = %v as stored, want the empty list", mp)
+	}
+
+	eventually(t, "the PasswordPolicy to be marked paused or written", func() bool {
+		return f.count("PUT") > 0 || condition(t, kc, cr, xpv2.TypeSynced).Reason == xpv2.ReasonReconcilePaused
+	})
+	time.Sleep(2 * time.Second)
+	if n := f.count("PUT"); n != 0 {
+		t.Errorf("Rauthy saw %d PUTs of a paused PasswordPolicy, want none", n)
+	}
+	if c := condition(t, kc, cr, xpv2.TypeSynced); c.Reason != xpv2.ReasonReconcilePaused {
+		t.Errorf("Synced = %s %s, want reason %s", c.Status, c.Reason, xpv2.ReasonReconcilePaused)
 	}
 }
 
