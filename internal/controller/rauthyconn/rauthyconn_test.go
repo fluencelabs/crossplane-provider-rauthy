@@ -187,7 +187,7 @@ func TestShownErrorHidesForeignAnswers(t *testing.T) {
 			Message:    "redirect refused: the server pointed to https://rauthy.internal:443",
 		},
 		"redirect with an envelope": {
-			StatusCode: http.StatusPermanentRedirect, ErrorCode: "Moved",
+			StatusCode: http.StatusPermanentRedirect, ErrorCode: "NotFound",
 			Message: "redirect refused: the server pointed to https://rauthy.internal:443",
 		},
 	} {
@@ -209,6 +209,65 @@ func TestShownErrorHidesForeignAnswers(t *testing.T) {
 				if strings.Contains(got.Error(), part) {
 					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
 				}
+			}
+			if answer.StatusCode < http.StatusBadRequest {
+				checkRedirectShown(t, err, got)
+			}
+		})
+	}
+}
+
+// checkRedirectShown checks that got, shown for the refused redirect err, says
+// the redirect was refused and names no Rauthy code, even if err carries one.
+func checkRedirectShown(t *testing.T, err, got error) {
+	t.Helper()
+	if !strings.Contains(got.Error(), "redirect refused") || strings.Contains(got.Error(), "Rauthy code") {
+		t.Errorf("ShownError(%q) = %q, want a refused redirect, not a Rauthy code", err, got)
+	}
+}
+
+// TestShownErrorKeepsEveryRauthyCode: each of Rauthy's string error codes is
+// kept as the code without the message; a near miss, such as another case, a
+// Rust variant name serialised under another name or a code Rauthy does not
+// have, is not kept.
+func TestShownErrorKeepsEveryRauthyCode(t *testing.T) {
+	t.Parallel()
+	// The ErrorResponseType variants of Rauthy v0.37.2 (src/error/src/lib.rs)
+	// that serialise as a plain string, written out rather than taken from the
+	// code under test.
+	codes := []string{
+		"BadRequest", "Blocked", "Connection", "CSRFTokenError", "Database", "DatabaseIo", "Disabled",
+		"Encryption", "Forbidden", "Internal", "invalid_grant", "invalid_client_metadata", "invalid_target",
+		"JwtToken", "JoseError", "MfaRequired", "NoSession", "NotFound", "PasswordExpired", "PasswordRefresh",
+		"PreconditionRequired", "Scim", "SessionExpired", "SessionTimeout", "Timeout", "Unauthorized",
+		"NotAccepted",
+	}
+	if len(codes) != 27 {
+		t.Fatalf("%d codes listed, want Rauthy v0.37.2's 27", len(codes))
+	}
+	const message = "upstream 10.0.0.5:8080 refused"
+	for _, code := range codes {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			err := error(&rauthy.APIError{
+				Method: http.MethodPut, Path: "/password_policy",
+				StatusCode: http.StatusBadRequest, ErrorCode: code, Message: message,
+			})
+			checkCodeOnly(t, err, rauthyconn.ShownError(err), code)
+		})
+	}
+	for _, code := range []string{"notfound", "InvalidGrant", "Moved"} {
+		t.Run("near miss "+code, func(t *testing.T) {
+			t.Parallel()
+			err := error(&rauthy.APIError{
+				Method: http.MethodPut, Path: "/password_policy",
+				StatusCode: http.StatusBadRequest, ErrorCode: code, Message: message,
+			})
+			got := rauthyconn.ShownError(err)
+			apiErr, ok := errors.AsType[*rauthy.APIError](got)
+			if !ok || apiErr.ErrorCode != "" || strings.Contains(got.Error(), code) ||
+				strings.Contains(got.Error(), message) {
+				t.Errorf("ShownError(%q) = %q, want neither the code nor the message", err, got)
 			}
 		})
 	}
