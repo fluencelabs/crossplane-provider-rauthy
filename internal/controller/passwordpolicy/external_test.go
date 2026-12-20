@@ -286,8 +286,17 @@ func TestManagementPoliciesExpected(t *testing.T) {
 			xpv2.ManagementActionLateInitialize, xpv2.ManagementActionDelete,
 		}, want: true},
 		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionCreate,
+			xpv2.ManagementActionUpdate, xpv2.ManagementActionLateInitialize,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
 			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionDelete,
 		}},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate,
+			xpv2.ManagementActionLateInitialize, xpv2.ManagementActionDelete,
+		}},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll, xpv2.ManagementActionObserve}},
 		{p: xpv2.ManagementPolicies{xpv2.ManagementActionObserve}},
 		{p: xpv2.ManagementPolicies{xpv2.ManagementActionUpdate}},
 		{p: xpv2.ManagementPolicies{
