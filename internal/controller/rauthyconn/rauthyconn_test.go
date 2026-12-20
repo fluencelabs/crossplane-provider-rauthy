@@ -7,14 +7,18 @@ import (
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
-// The backend fingerprint publishes no part of the URL, and userinfo does
-// not change which instance it names.
+// The backend fingerprint publishes no part of the URL, and neither userinfo
+// nor a query or fragment changes which instance it names.
 func TestBackendIdentityPublishesNoURL(t *testing.T) {
 	t.Parallel()
+	const base = "https://auth.example.com/syntheticprefix/auth/v1"
 	a := rauthyconn.BackendIdentity("https://operator:syntheticpassword@auth.example.com/syntheticprefix/auth/v1")
-	b := rauthyconn.BackendIdentity("https://auth.example.com/syntheticprefix/auth/v1")
+	b := rauthyconn.BackendIdentity(base)
 	if a != b {
 		t.Errorf("userinfo changed the identity: %q != %q", a, b)
+	}
+	if q := rauthyconn.BackendIdentity(base + "?x=1#frag"); q != b {
+		t.Errorf("query and fragment changed the identity: %q != %q", q, b)
 	}
 	for _, part := range []string{"operator", "syntheticpassword", "auth.example.com", "syntheticprefix"} {
 		if strings.Contains(a, part) {
