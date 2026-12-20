@@ -538,8 +538,9 @@ func checkNoAddress(
 	}
 }
 
-// TestRefusedWriteErrorIsRauthys: a 4xx names no address, so Update returns
-// Rauthy's refusal as it is.
+// TestRefusedWriteErrorIsRauthys: a 4xx stays a client error and shows
+// Rauthy's status and code, not its message; the fake's 400 has an empty body,
+// so here there is only the status.
 func TestRefusedWriteErrorIsRauthys(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

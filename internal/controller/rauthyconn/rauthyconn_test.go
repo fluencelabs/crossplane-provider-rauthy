@@ -142,11 +142,11 @@ func TestShownErrorClassifies(t *testing.T) {
 	}
 }
 
-// TestShownErrorKeepsRauthysAnswer: an answer under one of Rauthy's own
+// TestShownErrorKeepsRauthysCode: an answer under one of Rauthy's own
 // error codes keeps its code, method, path, status and client-error class,
 // but not its message; one with neither code nor message names no host and is
 // returned as it is, a 4xx still a client error.
-func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
+func TestShownErrorKeepsRauthysCode(t *testing.T) {
 	t.Parallel()
 	if got := rauthyconn.ShownError(nil); got != nil {
 		t.Errorf("ShownError(nil) = %v, want nil", got)
@@ -313,7 +313,8 @@ func TestShownErrorDropsMessagesUnderRauthyCodes(t *testing.T) {
 }
 
 // checkCodeOnly checks that got, shown for the answer err, keeps its code,
-// method, path, status and client-error class, but not its message.
+// method, path, status and client-error class, but not its message, and
+// points to the provider log only when there was a message.
 func checkCodeOnly(t *testing.T, err, got error, code string) {
 	t.Helper()
 	answer, _ := errors.AsType[*rauthy.APIError](err)
@@ -328,6 +329,9 @@ func checkCodeOnly(t *testing.T, err, got error, code string) {
 	}
 	if answer.Message != "" && strings.Contains(got.Error(), answer.Message) {
 		t.Errorf("ShownError(%q) = %q keeps the message %q", err, got, answer.Message)
+	}
+	if hasMessage := answer.Message != ""; strings.Contains(got.Error(), "provider log") != hasMessage {
+		t.Errorf("ShownError(%q) = %q, want the provider log named: %t", err, got, hasMessage)
 	}
 	if client := rauthyconn.IsClientError(err); rauthyconn.IsClientError(got) != client {
 		t.Errorf("IsClientError(ShownError(%q)) = %t, want %t", err, !client, client)

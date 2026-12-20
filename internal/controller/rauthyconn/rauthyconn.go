@@ -209,9 +209,10 @@ func isRauthyErrorCode(code string) bool {
 // rauthy-go takes the code and the message from the error and message keys of
 // any JSON body, so a gateway in front of Rauthy can send the same shape as
 // Rauthy's errors with a message naming hosts. An answer under one of
-// Rauthy's own error codes keeps the code; one with neither code nor message
-// is returned as it is; any other keeps neither, since a body not from Rauthy
-// may name hosts in its code too. A redirect refused with a response keeps
+// Rauthy's own error codes keeps the code, and points to the provider log only
+// when it carried a message; one with neither code nor message is returned as
+// it is; any other keeps neither, since a body not from Rauthy may name hosts
+// in its code too. A redirect refused with a response keeps
 // only its method, path and status, since it names where it pointed, which a
 // relative Location takes from the config's url. Any other failure, made
 // before Rauthy answered or while reading the answer, names the address
@@ -220,7 +221,9 @@ func isRauthyErrorCode(code string) bool {
 // Canceled, DNSFailure, ConnectionRefused, ConnectionReset, TLSFailure,
 // UndecodableResponse or Unknown. A redirect whose Location does not parse
 // fails before there is a response, so it is shown as reason Unknown. The
-// provider log has the cause, or the message of an answer.
+// provider log has the cause, or the message of an answer. The result is for
+// display and status only: it drops rauthy-go's not-found flag, so it must not
+// be classified with rauthy.IsNotFound; classify the original err.
 func ShownError(err error) error {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	switch {
@@ -229,8 +232,11 @@ func ShownError(err error) error {
 	case ok && apiErr.StatusCode >= http.StatusMultipleChoices && apiErr.StatusCode < http.StatusBadRequest:
 		return answerWithout(apiErr, "", "redirect refused; the provider log has where it pointed")
 	case ok && isRauthyErrorCode(apiErr.ErrorCode):
-		return answerWithout(apiErr, apiErr.ErrorCode,
-			"Rauthy code "+apiErr.ErrorCode+"; the provider log has its message")
+		message := "Rauthy code " + apiErr.ErrorCode
+		if apiErr.Message != "" {
+			message += "; the provider log has its message"
+		}
+		return answerWithout(apiErr, apiErr.ErrorCode, message)
 	case ok && apiErr.ErrorCode == "" && apiErr.Message == "":
 		return err
 	case ok:
