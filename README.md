@@ -253,8 +253,9 @@ holds".
   other object's config cannot be read, the write is refused and retried with
   an "unknown" error that gives only the API reason (or `Timeout`, `Canceled`
   or `Unknown`); the provider's log names the cause under `error`. `Timeout`
-  covers both the provider's own deadline and an API server timeout; the log
-  under `error` tells them apart.
+  covers both the provider's own deadline and the API server's `Timeout`
+  reason; the log under `error` tells them apart. The API server's
+  `ServerTimeout` reason is reported under its own name.
 - **What the guard does not see.** The instance is identified by the config's
   URL, so two `ClusterProviderConfig`s that reach the same Rauthy by different
   URLs (the service name and its FQDN, or the service and an ingress) look
