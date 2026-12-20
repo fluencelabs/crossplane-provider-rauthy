@@ -87,11 +87,7 @@ func Connect(
 	}
 	key := strings.TrimSpace(string(raw))
 
-	api, err := newClient(pc.Spec.URL, key)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnusableURL, err)
-	}
-	backend, err := backendOf(api)
+	api, backend, err := clientFor(pc.Spec.URL, key)
 	if err != nil {
 		return nil, err
 	}
@@ -118,15 +114,22 @@ func BackendFor(ctx context.Context, c kube.Reader, mg resource.ModernManaged) (
 // BackendOf is the Backend that Connect derives for a ClusterProviderConfig
 // with this url, or ErrUnusableURL. It sends nothing and needs no API key.
 func BackendOf(url string) (string, error) {
-	api, err := newClient(url, "unused")
+	_, b, err := clientFor(url, "unused")
+	return b, err
+}
+
+// clientFor builds the Rauthy client for url and key and derives its
+// Backend; either failure is ErrUnusableURL.
+func clientFor(url, key string) (*rauthy.Client, string, error) {
+	api, err := newClient(url, key)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
 	}
-	b, err := backendOf(api)
+	b, err := backendIdentity(api.BaseURL().Reveal())
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
 	}
-	return b, nil
+	return api, b, nil
 }
 
 // configName is the name of the ClusterProviderConfig mg references.
@@ -152,9 +155,10 @@ func getConfig(ctx context.Context, c kube.Reader, name string) (*v1alpha1.Clust
 	return pc, nil
 }
 
-func backendOf(api *rauthy.Client) (string, error) {
-	return BackendIdentity(api.BaseURL().Reveal())
-}
+// backendIdentity is BackendIdentity; tests replace it.
+//
+//nolint:gochecknoglobals // A test seam for a failure no url reaches.
+var backendIdentity = BackendIdentity
 
 // BackendIdentity names the Rauthy instance in an ownership record by a hash
 // of its scheme, host and API root path. Userinfo, query and fragment are
