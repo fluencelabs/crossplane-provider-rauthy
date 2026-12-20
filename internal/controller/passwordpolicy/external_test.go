@@ -343,10 +343,12 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 // TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails other than
 // by a 4xx fails Update and replaces the record of the earlier write with one
 // of a write at this time that is not confirmed: Rauthy may have stored the
-// policy before failing. The resource stays due for another write.
+// policy before failing. A redirect the client does not follow counts too.
+// The resource stays due for another write.
 func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
+		http.StatusTemporaryRedirect,
 		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
 	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -358,8 +360,9 @@ func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 			h.clock.Step(time.Minute)
 			cr.Spec.ForProvider.ValidDays = new(int32(30))
 			h.f.failPut = status
-			if err := h.update(t, cr); err == nil {
-				t.Fatal("Update succeeded, want the refused PUT reported")
+			err := h.update(t, cr)
+			if apiErr, ok := errors.AsType[*rauthy.APIError](err); !ok || apiErr.StatusCode != status {
+				t.Fatalf("Update error = %v, want APIError with status %d", err, status)
 			}
 			want := v1alpha1.PasswordPolicyObservation{AppliedAt: new(metav1.NewTime(epoch.Add(time.Minute)))}
 			if !reflect.DeepEqual(cr.Status.AtProvider, want) {
