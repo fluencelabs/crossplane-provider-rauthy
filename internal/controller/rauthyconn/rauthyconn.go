@@ -36,6 +36,8 @@ var (
 	// ErrUnusableURL is returned for a ClusterProviderConfig url no Rauthy
 	// client can be built for.
 	ErrUnusableURL = errors.New("cannot build the Rauthy client")
+
+	errNoAPIKey = errors.New("the selected key of the credentials Secret is missing or blank")
 )
 
 // UsageTracker records that a managed resource uses its provider config.
@@ -86,6 +88,9 @@ func Connect(
 		return nil, fmt.Errorf("cannot read the Rauthy API key: %w", err)
 	}
 	key := strings.TrimSpace(string(raw))
+	if key == "" {
+		return nil, fmt.Errorf("cannot read the Rauthy API key: %w", errNoAPIKey)
+	}
 
 	api, backend, err := clientFor(pc.Spec.URL, key)
 	if err != nil {
@@ -119,7 +124,8 @@ func BackendOf(url string) (string, error) {
 }
 
 // clientFor builds the Rauthy client for url and key and derives its
-// Backend; either failure is ErrUnusableURL.
+// Backend; either failure is ErrUnusableURL. key must not be blank, so that
+// only the url can be what the client refuses.
 func clientFor(url, key string) (*rauthy.Client, string, error) {
 	api, err := newClient(url, key)
 	if err != nil {
