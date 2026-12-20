@@ -12,6 +12,7 @@ import (
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
 // TestMovedAwayAndBack: X writes instance A, its config moves to B and the
@@ -61,19 +62,28 @@ func TestMovedAwayAndBack(t *testing.T) {
 // although X is the older one.
 func TestRefusedMoveDropsTheRecord(t *testing.T) {
 	t.Parallel()
-	for name, refuse := range map[string]func(t *testing.T, h *harness) error{
-		"Rauthy refuses the write": func(t *testing.T, h *harness) error {
+	// Each refuse arranges the refusal and returns the check of the error.
+	for name, refuse := range map[string]func(t *testing.T, h *harness) func(error){
+		"Rauthy refuses the write": func(t *testing.T, h *harness) func(error) {
 			t.Helper()
 			h.f.failPut = http.StatusUnauthorized
-			return nil
+			puts := h.f.countCall(http.MethodPut + " /b" + policyPath)
+			return func(err error) {
+				if !rauthyconn.IsClientError(err) {
+					t.Errorf("Update to B failed with %v, want Rauthy's 4xx", err)
+				}
+				if h.f.countCall(http.MethodPut+" /b"+policyPath) == puts {
+					t.Error("no PUT reached B, want Rauthy to refuse one")
+				}
+			}
 		},
-		"the guard refuses the write": func(t *testing.T, h *harness) error {
+		"the guard refuses the write": func(t *testing.T, h *harness) func(error) {
 			t.Helper()
 			mustCreate(t, h.kube, newPolicy("z", 0, func(cr *v1alpha1.PasswordPolicy) {
 				cr.Spec.ProviderConfigReference.Name = "b"
 				cr.Status.Backend = backendOf(t, h.f.srv.URL+"/b")
 			}))
-			return passwordpolicy.ErrSingleton
+			return func(err error) { wantErr(t, err, passwordpolicy.ErrSingleton) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,14 +97,12 @@ func TestRefusedMoveDropsTheRecord(t *testing.T) {
 
 			x.Spec.ProviderConfigReference.Name = "b"
 			save(t, h, x)
-			want := refuse(t, h)
+			check := refuse(t, h)
 			err := h.update(t, x)
 			if err == nil {
 				t.Fatal("Update to B succeeded, want it refused")
 			}
-			if want != nil {
-				wantErr(t, err, want)
-			}
+			check(err)
 			if x.Status.Backend != "" || !reflect.DeepEqual(x.Status.AtProvider, v1alpha1.PasswordPolicyObservation{}) {
 				t.Errorf(
 					"status after the refused write to B = backend %q, atProvider %+v, want the record of A dropped",

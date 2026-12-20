@@ -160,6 +160,20 @@ func (f *fakeRauthy) count(method string) int {
 	return n
 }
 
+// countCall counts the requests for the policy that were call, a method and
+// a path.
+func (f *fakeRauthy) countCall(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
 // lastBody is the body of the last PUT, by key.
 func (f *fakeRauthy) lastBody() map[string]json.RawMessage {
 	f.mu.Lock()
