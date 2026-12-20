@@ -635,8 +635,9 @@ func TestCreateRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	cr := newPolicy("default", 0)
-	if _, err := h.connect(t, cr).Create(context.Background(), cr); err == nil {
-		t.Error("Create succeeded, want an error")
+	_, err := h.connect(t, cr).Create(context.Background(), cr)
+	if err == nil || !strings.Contains(err.Error(), "a PasswordPolicy never creates") {
+		t.Errorf("Create error = %v, want it to say a PasswordPolicy never creates", err)
 	}
 	if n := h.f.count(http.MethodPut); n != 0 {
 		t.Errorf("%d PUTs, want none", n)
