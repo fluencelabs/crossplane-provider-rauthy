@@ -14,33 +14,20 @@ import (
 // makes. Bump it when the meaning of the hashed body changes.
 const hashDomain = "rauthy-password-policy-v1"
 
+// The conversions below need PasswordPolicyParameters, PasswordPolicyValues
+// and rauthy.PasswordPolicy to have the same fields in the same order, so the
+// compiler refuses a field added to one of them and not the others.
+
 // request is the whole policy the PUT sends for p. An omitted optional field
 // becomes an explicit null, which Rauthy takes as "no such requirement".
 func request(p *v1alpha1.PasswordPolicyParameters) rauthy.PasswordPolicy {
-	return rauthy.PasswordPolicy{
-		LengthMin:        p.LengthMin,
-		LengthMax:        p.LengthMax,
-		IncludeLowerCase: copyInt(p.IncludeLowerCase),
-		IncludeUpperCase: copyInt(p.IncludeUpperCase),
-		IncludeDigits:    copyInt(p.IncludeDigits),
-		IncludeSpecial:   copyInt(p.IncludeSpecial),
-		ValidDays:        copyInt(p.ValidDays),
-		NotRecentlyUsed:  copyInt(p.NotRecentlyUsed),
-	}
+	return rauthy.PasswordPolicy(*p)
 }
 
 // values is the policy Rauthy returned, as status records it.
 func values(p *rauthy.PasswordPolicy) *v1alpha1.PasswordPolicyValues {
-	return &v1alpha1.PasswordPolicyValues{
-		LengthMin:        p.LengthMin,
-		LengthMax:        p.LengthMax,
-		IncludeLowerCase: copyInt(p.IncludeLowerCase),
-		IncludeUpperCase: copyInt(p.IncludeUpperCase),
-		IncludeDigits:    copyInt(p.IncludeDigits),
-		IncludeSpecial:   copyInt(p.IncludeSpecial),
-		ValidDays:        copyInt(p.ValidDays),
-		NotRecentlyUsed:  copyInt(p.NotRecentlyUsed),
-	}
+	v := v1alpha1.PasswordPolicyValues(*p)
+	return &v
 }
 
 // fromValues is the policy status records, in the shape of a request; nil is
@@ -49,16 +36,7 @@ func fromValues(v *v1alpha1.PasswordPolicyValues) rauthy.PasswordPolicy {
 	if v == nil {
 		return rauthy.PasswordPolicy{}
 	}
-	return rauthy.PasswordPolicy{
-		LengthMin:        v.LengthMin,
-		LengthMax:        v.LengthMax,
-		IncludeLowerCase: v.IncludeLowerCase,
-		IncludeUpperCase: v.IncludeUpperCase,
-		IncludeDigits:    v.IncludeDigits,
-		IncludeSpecial:   v.IncludeSpecial,
-		ValidDays:        v.ValidDays,
-		NotRecentlyUsed:  v.NotRecentlyUsed,
-	}
+	return rauthy.PasswordPolicy(*v)
 }
 
 // appliedHash names one write: the PUT body for one Rauthy instance. The body
@@ -109,12 +87,4 @@ func sameInt(a, b *int32) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-func copyInt(p *int32) *int32 {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }
