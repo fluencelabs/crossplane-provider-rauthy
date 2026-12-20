@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,7 @@ func checkGuard(t *testing.T, tc guardCase) {
 	if tc.mine != nil {
 		tc.mine(h, cr)
 	}
+	before := *cr.Status.DeepCopy()
 	err := h.update(t, cr)
 	puts := h.f.count(http.MethodPut)
 	if tc.refused == nil {
@@ -198,6 +200,11 @@ func checkGuard(t *testing.T, tc guardCase) {
 		return
 	}
 	wantErr(t, err, tc.refused)
+	// A refused write is not made, so it is not recorded.
+	if cr.Status.Backend != before.Backend || !reflect.DeepEqual(cr.Status.AtProvider, before.AtProvider) {
+		t.Errorf("status = backend %q, atProvider %+v, want %q, %+v as before the refusal",
+			cr.Status.Backend, cr.Status.AtProvider, before.Backend, before.AtProvider)
+	}
 	// Not knowing is not the same as knowing another resource manages it.
 	if !errors.Is(tc.refused, passwordpolicy.ErrSingleton) && errors.Is(err, passwordpolicy.ErrSingleton) {
 		t.Errorf("error %q claims another PasswordPolicy manages the instance", err)
