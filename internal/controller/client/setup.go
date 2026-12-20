@@ -28,12 +28,16 @@ const creationQueueAllowance = rauthyHTTPTimeout
 
 // SetupGated adds the Client controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options) error {
-	o.Gate.Register(func() {
-		if err := Setup(mgr, o); err != nil {
-			panic(fmt.Errorf("cannot set up the Client controller: %w", err))
-		}
-	}, v1alpha1.ClientGroupVersionKind)
-	return nil
+	return mrsetup.SetupGated(mgr, o, kind(), Setup)
+}
+
+// kind is how the Client controller is built.
+func kind() mrsetup.Kind {
+	return mrsetup.Kind{
+		GroupVersionKind: v1alpha1.ClientGroupVersionKind,
+		Object:           &v1alpha1.Client{},
+		List:             &v1alpha1.ClientList{},
+	}
 }
 
 // Setup adds a controller that reconciles Client managed resources.
@@ -43,12 +47,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return fmt.Errorf("cannot index Clients by recorded client id: %w", err)
 	}
 
-	k := mrsetup.Kind{
-		GroupKind:        v1alpha1.ClientGroupKind,
-		GroupVersionKind: v1alpha1.ClientGroupVersionKind,
-		Object:           &v1alpha1.Client{},
-		List:             &v1alpha1.ClientList{},
-	}
+	k := kind()
 	return mrsetup.Setup(mgr, o, k, ReconcilerOptions(&Connector{
 		Kube:   mgr.GetClient(),
 		Reader: mgr.GetAPIReader(),

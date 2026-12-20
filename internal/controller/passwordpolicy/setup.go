@@ -45,12 +45,9 @@ type Options struct {
 
 // SetupGated adds the PasswordPolicy controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options, po Options) error {
-	o.Gate.Register(func() {
-		if err := Setup(mgr, o, po); err != nil {
-			panic(fmt.Errorf("cannot set up the PasswordPolicy controller: %w", err))
-		}
-	}, v1alpha1.PasswordPolicyGroupVersionKind)
-	return nil
+	return mrsetup.SetupGated(mgr, o, Kind(), func(mgr ctrl.Manager, o controller.Options) error {
+		return Setup(mgr, o, po)
+	})
 }
 
 // Kind is how the PasswordPolicy controller is built. It reconciles one
@@ -59,7 +56,6 @@ func SetupGated(mgr ctrl.Manager, o controller.Options, po Options) error {
 // reconciles at once could both pass the guard and both write.
 func Kind() mrsetup.Kind {
 	return mrsetup.Kind{
-		GroupKind:               v1alpha1.PasswordPolicyGroupKind,
 		GroupVersionKind:        v1alpha1.PasswordPolicyGroupVersionKind,
 		Object:                  &v1alpha1.PasswordPolicy{},
 		List:                    &v1alpha1.PasswordPolicyList{},

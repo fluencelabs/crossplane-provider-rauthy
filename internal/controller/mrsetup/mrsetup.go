@@ -21,8 +21,6 @@ import (
 
 // Kind is a managed resource kind the provider reconciles.
 type Kind struct {
-	// GroupKind names the controller, as managed.ControllerName takes it.
-	GroupKind        string
 	GroupVersionKind schema.GroupVersionKind
 	// Object is an empty resource of the kind, which the controller watches.
 	Object resource.Managed
@@ -31,6 +29,23 @@ type Kind struct {
 	// MaxConcurrentReconciles, when positive, replaces the limit of
 	// controller.Options for this kind alone.
 	MaxConcurrentReconciles int
+}
+
+// GroupKind is the kind and group of k, such as Client.rauthy.fluence.dev,
+// which names its controller as managed.ControllerName takes it.
+func (k Kind) GroupKind() string {
+	return k.GroupVersionKind.GroupKind().String()
+}
+
+// SetupGated runs setup once k's CRD is present, through the gate of o. A
+// setup that fails then panics, since the gate has no way to return an error.
+func SetupGated(mgr ctrl.Manager, o controller.Options, k Kind, setup func(ctrl.Manager, controller.Options) error) error {
+	o.Gate.Register(func() {
+		if err := setup(mgr, o); err != nil {
+			panic(fmt.Errorf("cannot set up the %s controller: %w", k.GroupVersionKind.Kind, err))
+		}
+	}, k.GroupVersionKind)
+	return nil
 }
 
 // ControllerOptions are the controller-runtime options of k's controller.
@@ -44,14 +59,14 @@ func ControllerOptions(o controller.Options, k Kind) crcontroller.Options {
 
 // Logger is the log of k's controller, which Setup hands to the reconciler.
 func Logger(o controller.Options, k Kind) logging.Logger {
-	return o.Logger.WithValues("controller", managed.ControllerName(k.GroupKind))
+	return o.Logger.WithValues("controller", managed.ControllerName(k.GroupKind()))
 }
 
 // Setup adds a controller for k whose reconciler is built with opts, which
 // carry the connector, plus the logging, events, poll interval, metrics and
 // feature flags of o. The controller runs with ControllerOptions.
 func Setup(mgr ctrl.Manager, o controller.Options, k Kind, opts ...managed.ReconcilerOption) error {
-	name := managed.ControllerName(k.GroupKind)
+	name := managed.ControllerName(k.GroupKind())
 	opts = append(slices.Clone(opts),
 		managed.WithLogger(Logger(o, k)),
 		managed.WithPollInterval(o.PollInterval),
