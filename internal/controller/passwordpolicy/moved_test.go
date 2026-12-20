@@ -257,7 +257,10 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
 
 	h.clock.Step(time.Minute)
 	backend := backendOf(t, h.f.srv.URL)
-	x := newPolicy("x", time.Hour, func(cr *v1alpha1.PasswordPolicy) { cr.Status.Backend = backend })
+	x := newPolicy("x", time.Hour, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Status.Backend = backend
+		cr.Spec.ForProvider.LengthMin = 20
+	})
 	mustCreate(t, h.kube, x.DeepCopy())
 	e := h.connect(t, x)
 	fail(h.f)
@@ -266,8 +269,9 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
 	if _, err := e.Update(ctx, x); err == nil {
 		t.Fatal("Update succeeded, want the failed write reported")
 	}
-	if h.f.stored() == nil || h.f.count(http.MethodPut) != 2 {
-		t.Fatalf("Rauthy saw %d PUTs, want X's write stored after Y's", h.f.count(http.MethodPut))
+	if p := h.f.stored(); p == nil || p.LengthMin != 20 || h.f.count(http.MethodPut) != 2 {
+		t.Fatalf("Rauthy saw %d PUTs and holds %+v, want X's policy stored after Y's",
+			h.f.count(http.MethodPut), p)
 	}
 	at := x.Status.AtProvider
 	if x.Status.Backend != backend || at.AppliedAt == nil || !at.AppliedAt.Time.Equal(epoch.Add(time.Minute)) {
