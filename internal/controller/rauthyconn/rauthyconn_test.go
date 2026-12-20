@@ -120,7 +120,6 @@ func TestShownErrorClassifies(t *testing.T) {
 		"wrong host":         {err: sent(&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: "10.0.3.7"}}), want: "TLSFailure"},
 		"unknown authority":  {err: sent(x509.UnknownAuthorityError{Cert: cert}), want: "TLSFailure"},
 		"not TLS":            {err: sent(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}), want: "TLSFailure"},
-		"TLS alert":          {err: sent(tls.AlertError(40)), want: "TLSFailure"},
 		"not JSON":           {err: fmt.Errorf("decode PUT /password_policy response: %w", syntaxErr), want: "UndecodableResponse"},
 		"wrong JSON":         {err: fmt.Errorf("decode PUT /password_policy response: %w", typeErr), want: "UndecodableResponse"},
 		"unknown":            {err: sent(errors.New("broken pipe to 10.0.3.7:443")), want: "Unknown"},
@@ -209,6 +208,62 @@ func TestShownErrorHidesForeignAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestShownErrorOnHandshakes: a TLS handshake that fails on the wire, the
+// server refusing a client without a certificate or the client distrusting
+// the server's certificate, is shown as a TLS failure naming no address.
+func TestShownErrorOnHandshakes(t *testing.T) {
+	t.Parallel()
+	for name, trusted := range map[string]bool{
+		"server demands a client certificate": true,
+		"server certificate untrusted":        false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			addr, err := handshakeFailed(t, trusted)
+			got := rauthyconn.ShownError(err)
+			if !errors.Is(got, rauthyconn.ErrRequestFailed) || !strings.Contains(got.Error(), "reason TLSFailure;") {
+				t.Errorf("ShownError(%q) = %q, want reason TLSFailure", err, got)
+			}
+			host, port, _ := net.SplitHostPort(addr)
+			for _, part := range []string{host, port} {
+				if strings.Contains(got.Error(), part) {
+					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
+				}
+			}
+		})
+	}
+}
+
+// handshakeFailed returns the address of a TLS server that demands a client
+// certificate and the error rauthy-go returns for a PUT to it. A trusting
+// client, the test server's own, completes the handshake without a
+// certificate and gets the server's alert; any other client distrusts the
+// server's certificate.
+func handshakeFailed(t *testing.T, trusting bool) (string, error) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	c, err := rauthyconn.NewClient(srv.URL, "test$key")
+	if trusting {
+		c, err = rauthy.New(srv.URL, "test$key", rauthy.WithRetryPolicy(1, 0, 0), rauthy.WithHTTPClient(srv.Client()))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.UpdatePasswordPolicy(t.Context(), rauthy.PasswordPolicy{LengthMin: 8, LengthMax: 128})
+	if err == nil {
+		t.Fatal("PUT over a failing handshake succeeded")
+	}
+	opErr, alerted := errors.AsType[*net.OpError](err)
+	_, distrusted := errors.AsType[*tls.CertificateVerificationError](err)
+	if trusting && (!alerted || opErr.Op != "remote error") || !trusting && !distrusted {
+		t.Fatalf("PUT failed with %q (%T), not the handshake failure under test", err, errors.Unwrap(err))
+	}
+	return srv.Listener.Addr().String(), err
 }
 
 // answered is the error rauthy-go returns for a PUT answered with status and

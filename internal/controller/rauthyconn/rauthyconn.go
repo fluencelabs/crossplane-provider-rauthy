@@ -262,7 +262,13 @@ func failureClass(err error) string {
 	return "Unknown"
 }
 
+// isTLSFailure reports a failed TLS handshake: a certificate the client
+// rejects, a peer that does not speak TLS, or an alert the server sent, which
+// crypto/tls reports over TCP as a *net.OpError with Op "remote error".
 func isTLSFailure(err error) bool {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "remote error" {
+		return true
+	}
 	return isType[*tls.CertificateVerificationError](err) || isType[tls.RecordHeaderError](err) ||
 		isType[tls.AlertError](err) || isType[x509.HostnameError](err) ||
 		isType[x509.UnknownAuthorityError](err) || isType[x509.CertificateInvalidError](err)
