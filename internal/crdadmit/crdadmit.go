@@ -1,5 +1,6 @@
 // Package crdadmit validates objects against a generated CRD schema the way
-// the API server admits them, CEL rules included, for tests in any package.
+// the API server admits them, CEL rules included. It is a test helper: only
+// tests import it, and it reports its own failures through testing.TB.
 package crdadmit
 
 import (
@@ -22,7 +23,7 @@ import (
 
 // Schema returns the OpenAPI schema of the only version of the CRD in the
 // file at path.
-func Schema(t *testing.T, path string) *apiextensionsv1.JSONSchemaProps {
+func Schema(t testing.TB, path string) *apiextensionsv1.JSONSchemaProps {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -40,7 +41,7 @@ func Schema(t *testing.T, path string) *apiextensionsv1.JSONSchemaProps {
 
 // Validate validates obj against the CRD schema s the way the API server
 // does: on create when old is nil, as an update of old otherwise.
-func Validate(t *testing.T, s *apiextensionsv1.JSONSchemaProps, obj, old map[string]any) field.ErrorList {
+func Validate(t testing.TB, s *apiextensionsv1.JSONSchemaProps, obj, old map[string]any) field.ErrorList {
 	t.Helper()
 	var internal apiextensions.JSONSchemaProps
 	if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(

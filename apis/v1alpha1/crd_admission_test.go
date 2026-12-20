@@ -4,7 +4,6 @@ import (
 	"maps"
 	"testing"
 
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -21,14 +20,7 @@ func admit(t *testing.T, forProvider map[string]any) field.ErrorList {
 
 func admitObject(t *testing.T, obj, old map[string]any) field.ErrorList {
 	t.Helper()
-	return admitAgainst(t, clientSchema(t), obj, old)
-}
-
-// admitAgainst validates obj against the CRD schema s the way the API server
-// does: on create when old is nil, as an update of old otherwise.
-func admitAgainst(t *testing.T, s *apiextensionsv1.JSONSchemaProps, obj, old map[string]any) field.ErrorList {
-	t.Helper()
-	return crdadmit.Validate(t, s, obj, old)
+	return crdadmit.Validate(t, clientSchema(t), obj, old)
 }
 
 func forProviderObject(fp map[string]any) map[string]any {
@@ -177,7 +169,7 @@ func admitPasswordPolicySpec(t *testing.T, spec map[string]any) field.ErrorList 
 		"metadata":   map[string]any{"name": "rauthy", "namespace": "rauthy"},
 		"spec":       spec,
 	}
-	return admitAgainst(t, crdSchema(t, "rauthy.fluence.dev_passwordpolicies.yaml"), obj, nil)
+	return crdadmit.Validate(t, crdSchema(t, "rauthy.fluence.dev_passwordpolicies.yaml"), obj, nil)
 }
 
 func passwordPolicy(extra map[string]any) map[string]any {
