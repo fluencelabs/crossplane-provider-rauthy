@@ -493,7 +493,14 @@ the main resource, so a manifest cannot carry ownership. What it does rely on:
 - **Tenants should not create `Client` objects directly** if a platform
   composes them. Ownership protects existing Rauthy clients, but a tenant who
   can create a `Client` can still create new Rauthy clients with any id that is
-  free and any redirect URIs.
+  free and any redirect URIs. A `Client` may also name any
+  `ClusterProviderConfig`, including the one the `PasswordPolicy` uses, whose
+  key has admin-grade `Secrets: update` (see [Install](#install)); the
+  provider does not stop it. Such a `Client` is harmless today only because
+  the `Client` controller never calls an endpoint that needs
+  `Secrets: update`. Restrict who can create `Client` objects, or keep the
+  password policy's key away from them by running the password policy against
+  a separate Rauthy instance.
 - **A public client keeps `S256` among its PKCE methods.** Rauthy accepts
   `challenges: []` for a public client and afterwards stores no challenge
   methods for it. The provider refuses that: a public `Client` whose
@@ -598,7 +605,10 @@ same `url` ([example](examples/providerconfig-passwordpolicy.yaml)), and name
 it in every `PasswordPolicy`'s `providerConfigRef`. `Secrets: update` is not
 narrow: it also lets the key regenerate any OIDC client's secret, rotate the
 JWKs and migrate the encryption key. Protect its Secret like an admin
-credential.
+credential. A `ClusterProviderConfig` is cluster-scoped and any `Client` can
+name it, so whoever can create a `Client` can also act through this key: keep
+`Client` creation to trusted users, or run the password policy against a
+separate Rauthy instance.
 
 ```yaml
 apiVersion: rauthy.fluence.dev/v1alpha1
@@ -898,8 +908,9 @@ the CRD's admission rules, ownership recorded through the status subresource
 `status.ownership.clientID` in a real cache, resourceVersion conflicts after
 the status patch, and the controller as `Setup` builds it, from create to
 delete. For the `PasswordPolicy` they check the write, the resync, the usage
-beside it, the refusal of a second policy for the same Rauthy in another
-namespace and a deletion that sends nothing. These tests are built only with the
+beside it, the refusal of a policy outside the configured namespace, the
+refusal of a second policy for the same Rauthy in the same namespace and a
+deletion that sends nothing. These tests are built only with the
 `envtest` tag, so `make test` does not need the binaries.
 
 The upstream provider template's `build` submodule is not used; the plain
