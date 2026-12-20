@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
 var (
@@ -140,7 +140,9 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	// PasswordPolicy that stops trusting its record.
 	if err != nil {
 		err = fmt.Errorf("cannot write the Rauthy password policy: %w", err)
-		if refused(err) {
+		// A 4xx: the write was almost always refused before anything was
+		// stored.
+		if rauthyconn.IsClientError(err) {
 			return managed.ExternalUpdate{}, err
 		}
 		cr.Status.Backend = e.backend
@@ -164,13 +166,6 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	}
 	cr.SetConditions(echoCondition(want, *got))
 	return managed.ExternalUpdate{}, nil
-}
-
-// refused tells whether err is a 4xx answer from Rauthy: the write was almost
-// always refused before anything was stored.
-func refused(err error) bool {
-	apiErr, ok := errors.AsType[*rauthy.APIError](err)
-	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
 // Delete leaves the policy in Rauthy as it is. Observe reports a deleted

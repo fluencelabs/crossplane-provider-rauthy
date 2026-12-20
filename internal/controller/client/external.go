@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -374,7 +373,8 @@ func (e *external) createFailed(ctx context.Context, cr *v1alpha1.Client, id str
 	if getErr != nil || got == nil {
 		return fmt.Errorf("cannot create Rauthy client %q: %w", id, postErr)
 	}
-	if isClientError(postErr) {
+	// A 4xx: the request was understood and refused, so nothing was created.
+	if rauthyconn.IsClientError(postErr) {
 		o, _, err := e.finishCreation(ctx, cr, got)
 		if err != nil {
 			return err
@@ -506,13 +506,6 @@ func diffMessage(fields []string) string {
 		return ""
 	}
 	return "fields differ from the spec: " + strings.Join(fields, ", ")
-}
-
-// isClientError reports whether err is a 4xx answer from Rauthy: the request
-// was understood and refused, so nothing was created.
-func isClientError(err error) bool {
-	apiErr, ok := errors.AsType[*rauthy.APIError](err)
-	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
 // checkRecordID refuses a record that names an id other than the external

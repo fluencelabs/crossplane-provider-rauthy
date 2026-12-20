@@ -172,6 +172,13 @@ func BackendIdentity(base string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// IsClientError reports whether err is a 4xx answer from Rauthy: Rauthy
+// understood the request and refused it.
+func IsClientError(err error) bool {
+	apiErr, ok := errors.AsType[*rauthy.APIError](err)
+	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
+}
+
 // readAPIKey reads the API key from its Secret through r.
 func readAPIKey(ctx context.Context, r kube.Reader, creds v1alpha1.ProviderCredentials) ([]byte, error) {
 	if creds.Source != xpv2.CredentialsSourceSecret {
