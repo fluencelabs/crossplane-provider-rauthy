@@ -26,8 +26,17 @@ import (
 // HTTPTimeout bounds every request made through a connection's Rauthy client.
 const HTTPTimeout = 30 * time.Second
 
-// ErrNoProviderConfig is returned for a resource without a providerConfigRef.
-var ErrNoProviderConfig = errors.New("no providerConfigRef set")
+var (
+	// ErrNoProviderConfig is returned for a resource without a
+	// providerConfigRef.
+	ErrNoProviderConfig = errors.New("no providerConfigRef set")
+	// ErrUnsupportedKind is returned for a providerConfigRef to a kind other
+	// than ClusterProviderConfig.
+	ErrUnsupportedKind = errors.New("unsupported provider config kind")
+	// ErrUnusableURL is returned for a ClusterProviderConfig url no Rauthy
+	// client can be built for.
+	ErrUnusableURL = errors.New("cannot build the Rauthy client")
+)
 
 // UsageTracker records that a managed resource uses its provider config.
 type UsageTracker interface {
@@ -58,24 +67,18 @@ func Connect(
 	usage UsageTracker,
 	mg resource.ModernManaged,
 ) (*Connection, error) {
-	ref := mg.GetProviderConfigReference()
-	if ref == nil {
-		return nil, ErrNoProviderConfig
-	}
-	if ref.Kind != v1alpha1.ClusterProviderConfigKind {
-		return nil, fmt.Errorf(
-			"unsupported provider config kind %q: only %s is supported",
-			ref.Kind, v1alpha1.ClusterProviderConfigKind,
-		)
+	name, err := configName(mg)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := usage.Track(ctx, mg); err != nil {
+	if err = usage.Track(ctx, mg); err != nil {
 		return nil, fmt.Errorf("cannot track ClusterProviderConfig usage: %w", err)
 	}
 
-	pc := &v1alpha1.ClusterProviderConfig{}
-	if err := c.Get(ctx, types.NamespacedName{Name: ref.Name}, pc); err != nil {
-		return nil, fmt.Errorf("cannot get ClusterProviderConfig %q: %w", ref.Name, err)
+	pc, err := getConfig(ctx, c, name)
+	if err != nil {
+		return nil, err
 	}
 
 	raw, err := readAPIKey(ctx, secrets, pc.Spec.Credentials)
@@ -86,7 +89,7 @@ func Connect(
 
 	api, err := newClient(pc.Spec.URL, key)
 	if err != nil {
-		return nil, fmt.Errorf("cannot build the Rauthy client: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrUnusableURL, err)
 	}
 	backend, err := backendOf(api)
 	if err != nil {
@@ -95,14 +98,58 @@ func Connect(
 	return &Connection{API: api, Config: pc, Key: rauthy.NewSecret(key), Backend: backend}, nil
 }
 
+// BackendFor is the Backend that Connect derives for mg, with its
+// ClusterProviderConfig read now through c. It sends nothing to Rauthy and
+// reads no API key. A reference that cannot be followed is ErrNoProviderConfig
+// or ErrUnsupportedKind, a missing config a NotFound API error, and a url no
+// client can be built for ErrUnusableURL; Connect fails on each of them too.
+func BackendFor(ctx context.Context, c kube.Reader, mg resource.ModernManaged) (string, error) {
+	name, err := configName(mg)
+	if err != nil {
+		return "", err
+	}
+	pc, err := getConfig(ctx, c, name)
+	if err != nil {
+		return "", err
+	}
+	return BackendOf(pc.Spec.URL)
+}
+
 // BackendOf is the Backend that Connect derives for a ClusterProviderConfig
-// with this url. It sends nothing and needs no API key.
+// with this url, or ErrUnusableURL. It sends nothing and needs no API key.
 func BackendOf(url string) (string, error) {
 	api, err := newClient(url, "unused")
 	if err != nil {
-		return "", fmt.Errorf("cannot build the Rauthy client: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
 	}
-	return backendOf(api)
+	b, err := backendOf(api)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
+	}
+	return b, nil
+}
+
+// configName is the name of the ClusterProviderConfig mg references.
+func configName(mg resource.ModernManaged) (string, error) {
+	ref := mg.GetProviderConfigReference()
+	if ref == nil {
+		return "", ErrNoProviderConfig
+	}
+	if ref.Kind != v1alpha1.ClusterProviderConfigKind {
+		return "", fmt.Errorf("%w %q: only %s is supported",
+			ErrUnsupportedKind, ref.Kind, v1alpha1.ClusterProviderConfigKind)
+	}
+	return ref.Name, nil
+}
+
+// getConfig reads the ClusterProviderConfig name through c. The error wraps
+// the API error, so kerrors.IsNotFound tells a missing config.
+func getConfig(ctx context.Context, c kube.Reader, name string) (*v1alpha1.ClusterProviderConfig, error) {
+	pc := &v1alpha1.ClusterProviderConfig{}
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, pc); err != nil {
+		return nil, fmt.Errorf("cannot get ClusterProviderConfig %q: %w", name, err)
+	}
+	return pc, nil
 }
 
 func backendOf(api *rauthy.Client) (string, error) {

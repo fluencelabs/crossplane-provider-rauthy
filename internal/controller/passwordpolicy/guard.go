@@ -8,7 +8,6 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
@@ -104,22 +103,20 @@ func reasonOf(err error) string {
 // pointsHere tells whether other's ClusterProviderConfig, read now, still
 // names this Rauthy instance: a resource moved to another instance no longer
 // manages the one it recorded. A reference or config other cannot write
-// through points nowhere.
+// through points nowhere: no providerConfigRef, a kind other than
+// ClusterProviderConfig, a config that does not exist and a url no client can
+// be built for, each of which Connect refuses too. Only the reference and the
+// url are checked, not other's credentials or whether it is paused, so a
+// resource that cannot write today but records this instance still blocks;
+// any other failure to read its config is returned, and the guard refuses.
 func (e *external) pointsHere(ctx context.Context, other *v1alpha1.PasswordPolicy) (bool, error) {
-	ref := other.GetProviderConfigReference()
-	if ref == nil || ref.Kind != v1alpha1.ClusterProviderConfigKind {
+	b, err := rauthyconn.BackendFor(ctx, e.reader, other)
+	switch {
+	case errors.Is(err, rauthyconn.ErrNoProviderConfig), errors.Is(err, rauthyconn.ErrUnsupportedKind),
+		errors.Is(err, rauthyconn.ErrUnusableURL), kerrors.IsNotFound(err):
 		return false, nil
-	}
-	pc := &v1alpha1.ClusterProviderConfig{}
-	if err := e.reader.Get(ctx, types.NamespacedName{Name: ref.Name}, pc); err != nil {
-		if kerrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("cannot get ClusterProviderConfig %q: %w", ref.Name, err)
-	}
-	b, err := rauthyconn.BackendOf(pc.Spec.URL)
-	if err != nil {
-		return false, nil //nolint:nilerr // Connect refuses this URL too, so other cannot write through it.
+	case err != nil:
+		return false, err
 	}
 	return b == e.backend, nil
 }
