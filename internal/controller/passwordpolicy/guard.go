@@ -37,32 +37,24 @@ var errNoNamespace = errors.New(
 // other resource; the provider's log does. Without an allowed namespace it
 // refuses rather than look in every namespace.
 func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPolicy) error {
-	if e.namespace == "" {
-		return errNoNamespace
+	others, err := e.peers(ctx, cr)
+	if err != nil {
+		return err
 	}
-	l := &v1alpha1.PasswordPolicyList{}
-	// Connect refuses every other namespace, so nothing there can write.
-	if err := e.reader.List(ctx, l, kube.InNamespace(e.namespace)); err != nil {
-		return fmt.Errorf("cannot list PasswordPolicies: %w", err)
-	}
-	for i := range l.Items {
-		other := &l.Items[i]
-		if other.UID == cr.UID || meta.WasDeleted(other) {
-			continue
-		}
-		if other.Status.Backend != e.backend {
+	for _, other := range others {
+		if meta.WasDeleted(other) {
 			continue
 		}
 		if cr.Status.Backend == e.backend && !precedes(other, cr) {
 			continue
 		}
-		points, err := e.pointsHere(ctx, other)
-		if err != nil {
+		points, readErr := e.pointsHere(ctx, other)
+		if readErr != nil {
 			return e.refuse(cr, other,
 				"Refusing to write: cannot check another PasswordPolicy that records this Rauthy instance",
 				fmt.Errorf("%w: reading its ClusterProviderConfig failed with reason %s; retrying",
-					ErrSingletonUnknown, reasonOf(err)),
-				"error", err.Error())
+					ErrSingletonUnknown, reasonOf(readErr)),
+				"error", readErr.Error())
 		}
 		if points {
 			return e.refuse(cr, other, "Refusing to write: another PasswordPolicy manages this Rauthy instance",
@@ -87,18 +79,14 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 // the clocks of the provider replicas agree to within a second; with more
 // skew a later write can be missed until the next resync.
 func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) (bool, error) {
-	if e.namespace == "" {
-		return false, errNoNamespace
+	others, err := e.peers(ctx, cr)
+	if err != nil {
+		return false, err
 	}
 	mine := cr.Status.AtProvider.AppliedAt
-	l := &v1alpha1.PasswordPolicyList{}
-	if err := e.reader.List(ctx, l, kube.InNamespace(e.namespace)); err != nil {
-		return false, fmt.Errorf("cannot list PasswordPolicies: %w", err)
-	}
-	for i := range l.Items {
-		other := &l.Items[i]
+	for _, other := range others {
 		at := other.Status.AtProvider.AppliedAt
-		if other.UID == cr.UID || other.Status.Backend != e.backend || at == nil {
+		if at == nil {
 			continue
 		}
 		if !at.Before(mine) {
@@ -109,6 +97,30 @@ func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) 
 		}
 	}
 	return false, nil
+}
+
+// peers lists, uncached, the other PasswordPolicies in the allowed namespace
+// whose status records this Rauthy instance, those being deleted included.
+// Connect refuses every other namespace, so nothing there can write. Without
+// an allowed namespace it returns errNoNamespace rather than look in every
+// namespace.
+func (e *external) peers(ctx context.Context, cr *v1alpha1.PasswordPolicy) ([]*v1alpha1.PasswordPolicy, error) {
+	if e.namespace == "" {
+		return nil, errNoNamespace
+	}
+	l := &v1alpha1.PasswordPolicyList{}
+	if err := e.reader.List(ctx, l, kube.InNamespace(e.namespace)); err != nil {
+		return nil, fmt.Errorf("cannot list PasswordPolicies: %w", err)
+	}
+	var others []*v1alpha1.PasswordPolicy
+	for i := range l.Items {
+		other := &l.Items[i]
+		if other.UID == cr.UID || other.Status.Backend != e.backend {
+			continue
+		}
+		others = append(others, other)
+	}
+	return others, nil
 }
 
 // refuse logs msg with both resources, so only the provider's operator learns
