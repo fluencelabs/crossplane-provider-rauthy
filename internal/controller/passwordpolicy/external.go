@@ -29,6 +29,11 @@ var (
 		"writeConnectionSecretToRef is not supported: a PasswordPolicy has no connection details; remove it",
 	)
 	errCreate = errors.New("a PasswordPolicy never creates: Rauthy always holds exactly one password policy")
+	// errNoEcho is returned when Rauthy accepts a write without returning the
+	// policy it applied.
+	errNoEcho = errors.New(
+		"the write was accepted, but Rauthy did not return the password policy it applied; retrying",
+	)
 )
 
 // api is the part of the Rauthy client the controller uses. There is no read:
@@ -58,7 +63,7 @@ type external struct {
 // Observe reports the policy as existing until the resource is deleted: a
 // Rauthy instance always has one, so Create is never called and deletion
 // needs no call to Rauthy.
-func (e *external) Observe(_ context.Context, cr *v1alpha1.PasswordPolicy) (managed.ExternalObservation, error) {
+func (e *external) Observe(ctx context.Context, cr *v1alpha1.PasswordPolicy) (managed.ExternalObservation, error) {
 	if meta.WasDeleted(cr) {
 		return managed.ExternalObservation{}, nil
 	}
@@ -69,6 +74,13 @@ func (e *external) Observe(_ context.Context, cr *v1alpha1.PasswordPolicy) (mana
 	want := request(&cr.Spec.ForProvider)
 	at := cr.Status.AtProvider
 	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt)
+	if upToDate {
+		superseded, err := e.superseded(ctx, cr)
+		if err != nil {
+			return managed.ExternalObservation{}, err
+		}
+		upToDate = !superseded
+	}
 	if upToDate {
 		cr.SetConditions(echoCondition(want, fromValues(at.Policy)))
 	} else {
@@ -94,6 +106,13 @@ func (e *external) Create(context.Context, *v1alpha1.PasswordPolicy) (managed.Ex
 // Update replaces the policy in Rauthy with the whole spec and records the
 // write.
 func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (managed.ExternalUpdate, error) {
+	if cr.Status.Backend != e.backend {
+		// cr moved to another instance: whatever it wrote to the one it
+		// recorded no longer holds there, so the record is dropped before
+		// anything else can fail, and status is persisted even then.
+		cr.Status.Backend = ""
+		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{}
+	}
 	if err := e.checkSingleton(ctx, cr); err != nil {
 		return managed.ExternalUpdate{}, err
 	}
@@ -101,6 +120,12 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	got, err := e.api.UpdatePasswordPolicy(ctx, want)
 	if err != nil {
 		return managed.ExternalUpdate{}, fmt.Errorf("cannot write the Rauthy password policy: %w", err)
+	}
+	// The client decodes an empty body into the zero policy, which no valid
+	// spec asks for: Rauthy did not say what it applied, so nothing is
+	// recorded and the write is retried.
+	if got == nil || *got == (rauthy.PasswordPolicy{}) {
+		return managed.ExternalUpdate{}, errNoEcho
 	}
 	now := metav1.NewTime(e.clock.Now())
 	cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{

@@ -71,6 +71,39 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 	return nil
 }
 
+// superseded tells whether another PasswordPolicy in the allowed namespace
+// recorded a write to this Rauthy instance no earlier than cr's, so that
+// cr's record no longer tells what the instance holds. That happens when the
+// guard let the other one write while cr's config pointed elsewhere, and
+// cr's config came back before cr wrote again. The other one need not still
+// point here or exist beyond its deletion timestamp: its write stands until
+// overwritten. Records are kept to the second, so a write in the same second
+// counts as later, and the guard then decides who writes again.
+func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) (bool, error) {
+	if e.namespace == "" {
+		return false, errNoNamespace
+	}
+	mine := cr.Status.AtProvider.AppliedAt
+	l := &v1alpha1.PasswordPolicyList{}
+	if err := e.reader.List(ctx, l, kube.InNamespace(e.namespace)); err != nil {
+		return false, fmt.Errorf("cannot list PasswordPolicies: %w", err)
+	}
+	for i := range l.Items {
+		other := &l.Items[i]
+		at := other.Status.AtProvider.AppliedAt
+		if other.UID == cr.UID || other.Status.Backend != e.backend || at == nil {
+			continue
+		}
+		if !at.Before(mine) {
+			e.log.Info("Not trusting the recorded write: another PasswordPolicy wrote this Rauthy instance since",
+				"resource", kube.ObjectKeyFromObject(cr).String(),
+				"written-by", kube.ObjectKeyFromObject(other).String())
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // refuse logs msg with both resources, so only the provider's operator learns
 // which one blocks cr, and returns err, which names neither.
 func (e *external) refuse(cr, other *v1alpha1.PasswordPolicy, msg string, err error, kv ...any) error {

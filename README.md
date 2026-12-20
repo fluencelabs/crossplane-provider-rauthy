@@ -202,11 +202,16 @@ holds".
   `appliedHash`, a hash of the Rauthy instance and the request body;
   `appliedAt`; and `policy`, the policy Rauthy returned. The resource is up to
   date while `appliedHash` matches the current spec and Rauthy instance and
-  `appliedAt` is younger than the resync interval
-  (`--password-policy-resync`, default `1h`). Otherwise the next reconcile
-  writes the whole policy again. A rewrite of the same policy changes nothing
-  in Rauthy beyond storing it again; it does not touch users' password
-  expiry.
+  `appliedAt` is younger than the resync interval (`--password-policy-resync`,
+  default `1h`), and no other `PasswordPolicy` in the allowed namespace
+  records a write to the same instance in the same second or later. Otherwise
+  the next reconcile writes the whole policy again, if the guard below lets
+  it. A resource whose config now names another instance drops its record at
+  its next write attempt, before the guard runs, even if that write fails; so
+  a config moved away and back does not bring an old record back. A write
+  Rauthy accepts without returning the policy it applied is not recorded and
+  is retried. A rewrite of the same policy changes nothing in Rauthy beyond
+  storing it again; it does not touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write
   as an out-of-date resource, so every resync goes through its update path:
   Crossplane's managed resource metrics count it as drift, and the resource

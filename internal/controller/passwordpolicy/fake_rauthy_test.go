@@ -44,6 +44,9 @@ type fakeRauthy struct {
 	echo func(rauthy.PasswordPolicy) rauthy.PasswordPolicy
 	// failPut, when set, is the status every PUT is answered with instead.
 	failPut int
+	// emptyPut, when set, is the 2xx status every PUT is answered with, with
+	// no body, after the policy is stored.
+	emptyPut int
 }
 
 // newFakeRauthy starts the fake. The test fails if any GET reaches it.
@@ -97,6 +100,10 @@ func (f *fakeRauthy) put(w http.ResponseWriter, r *http.Request) {
 		p = f.echo(p)
 	}
 	f.policy = &p
+	if f.emptyPut != 0 {
+		w.WriteHeader(f.emptyPut)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(p)
 }

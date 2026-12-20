@@ -365,3 +365,25 @@ func TestConnectTracksUsage(t *testing.T) {
 		t.Errorf("usage tracked %d times, want 1", n)
 	}
 }
+
+// TestUpdateEmptyEcho: a PUT answered 2xx without a body did not confirm the
+// policy Rauthy applied, so the write is not recorded and the resource
+// retries.
+func TestUpdateEmptyEcho(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.f.emptyPut = status
+			cr := newPolicy("default", 0)
+			if err := h.update(t, cr); err == nil {
+				t.Fatal("Update succeeded on a PUT answered without the applied policy")
+			}
+			at := cr.Status.AtProvider
+			if at.AppliedHash != "" || at.AppliedAt != nil || at.Policy != nil || cr.Status.Backend != "" {
+				t.Errorf("unconfirmed write recorded: atProvider %+v, backend %q", at, cr.Status.Backend)
+			}
+		})
+	}
+}
