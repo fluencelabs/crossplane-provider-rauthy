@@ -40,14 +40,12 @@ var (
 // Client type metadata.
 var (
 	ClientKind             = reflect.TypeFor[Client]().Name()
-	ClientGroupKind        = schema.GroupKind{Group: Group, Kind: ClientKind}.String()
 	ClientGroupVersionKind = SchemeGroupVersion.WithKind(ClientKind)
 )
 
 // PasswordPolicy type metadata.
 var (
 	PasswordPolicyKind             = reflect.TypeFor[PasswordPolicy]().Name()
-	PasswordPolicyGroupKind        = schema.GroupKind{Group: Group, Kind: PasswordPolicyKind}.String()
 	PasswordPolicyGroupVersionKind = SchemeGroupVersion.WithKind(PasswordPolicyKind)
 )
 
