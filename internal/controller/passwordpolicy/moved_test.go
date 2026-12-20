@@ -54,6 +54,72 @@ func TestMovedAwayAndBack(t *testing.T) {
 	}
 }
 
+// TestRefusedMoveDropsTheRecord: X writes instance A, its config moves to B
+// and the write to B is refused, by Rauthy or by the guard. The refused write
+// is not recorded, and X's record of A is dropped all the same, so when Y
+// takes A and X's config returns to A, X does not take A back from Y,
+// although X is the older one.
+func TestRefusedMoveDropsTheRecord(t *testing.T) {
+	t.Parallel()
+	for name, refuse := range map[string]func(t *testing.T, h *harness) error{
+		"Rauthy refuses the write": func(t *testing.T, h *harness) error {
+			t.Helper()
+			h.f.failPut = http.StatusUnauthorized
+			return nil
+		},
+		"the guard refuses the write": func(t *testing.T, h *harness) error {
+			t.Helper()
+			mustCreate(t, h.kube, newPolicy("z", 0, func(cr *v1alpha1.PasswordPolicy) {
+				cr.Spec.ProviderConfigReference.Name = "b"
+				cr.Status.Backend = backendOf(t, h.f.srv.URL+"/b")
+			}))
+			return passwordpolicy.ErrSingleton
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			mustCreate(t, h.kube, providerConfig("b", h.f.srv.URL+"/b"))
+			x := newPolicy("x", time.Hour)
+			mustCreate(t, h.kube, x.DeepCopy())
+			h.mustUpdate(t, x)
+			save(t, h, x)
+
+			x.Spec.ProviderConfigReference.Name = "b"
+			save(t, h, x)
+			want := refuse(t, h)
+			err := h.update(t, x)
+			if err == nil {
+				t.Fatal("Update to B succeeded, want it refused")
+			}
+			if want != nil {
+				wantErr(t, err, want)
+			}
+			if x.Status.Backend != "" || !reflect.DeepEqual(x.Status.AtProvider, v1alpha1.PasswordPolicyObservation{}) {
+				t.Errorf("status after the refused write to B = backend %q, atProvider %+v, want the record of A dropped",
+					x.Status.Backend, x.Status.AtProvider)
+			}
+			// The reconciler persists status after a failed Update too.
+			save(t, h, x)
+			h.f.failPut = 0
+
+			h.clock.Step(time.Minute)
+			y := newPolicy("y", 0)
+			mustCreate(t, h.kube, y.DeepCopy())
+			h.mustUpdate(t, y)
+			save(t, h, y)
+
+			x.Spec.ProviderConfigReference.Name = "default"
+			save(t, h, x)
+			puts := h.f.count(http.MethodPut)
+			wantErr(t, h.update(t, x), passwordpolicy.ErrSingleton)
+			if n := h.f.count(http.MethodPut) - puts; n != 0 {
+				t.Errorf("X made %d PUTs to A, which Y manages, want none", n)
+			}
+		})
+	}
+}
+
 // TestLaterWriteSupersedes: X writes instance A, its config moves to B and
 // back before X is reconciled again, and in between Y writes A. Both then
 // hold a fresh record of A, but only Y's write is the policy A holds, so X
@@ -89,13 +155,16 @@ func TestLaterWriteSupersedes(t *testing.T) {
 // TestOtherRecordsThatDoNotSupersede: X wrote instance A. Another
 // PasswordPolicy's later write to another instance, or a record of A without
 // a write time, says nothing of what A holds, so X stays up to date; a later
-// write to A does not.
+// write to A does not, nor one in the same second, nor one by a resource
+// being deleted.
 func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 	t.Parallel()
 	later := metav1.NewTime(epoch.Add(time.Minute))
+	sameSecond := metav1.NewTime(epoch)
 	for name, tc := range map[string]struct {
 		backend  func(h *harness) string
 		at       *metav1.Time
+		deleting bool
 		upToDate bool
 	}{
 		"later write to another instance": {
@@ -111,6 +180,15 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 			backend: func(h *harness) string { return backendOf(t, h.f.srv.URL) },
 			at:      &later,
 		},
+		"same instance, write in the same second": {
+			backend: func(h *harness) string { return backendOf(t, h.f.srv.URL) },
+			at:      &sameSecond,
+		},
+		"later write to the same instance, writer being deleted": {
+			backend:  func(h *harness) string { return backendOf(t, h.f.srv.URL) },
+			at:       &later,
+			deleting: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -120,11 +198,21 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 			h.mustUpdate(t, x)
 			save(t, h, x)
 
-			mustCreate(t, h.kube, newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
+			y := newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
 				cr.Status.Backend = tc.backend(h)
 				cr.Status.AtProvider.AppliedHash = "sha256:other"
 				cr.Status.AtProvider.AppliedAt = tc.at
-			}))
+				if tc.deleting {
+					cr.Finalizers = []string{"finalizer.managedresource.crossplane.io"}
+				}
+			})
+			mustCreate(t, h.kube, y)
+			if tc.deleting {
+				// The finalizer keeps it, with a deletion timestamp.
+				if err := h.kube.Delete(t.Context(), y); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if got := h.observe(t, x).ResourceUpToDate; got != tc.upToDate {
 				t.Errorf("X up to date = %t, want %t", got, tc.upToDate)
 			}
