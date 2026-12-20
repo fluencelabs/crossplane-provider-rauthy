@@ -288,7 +288,8 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
 }
 
 // TestUpdateRecordsTheGeneration: a write after a spec edit records the
-// generation the edit made, so the resource is up to date at it.
+// generation the edit made, so the resource is up to date at it and no longer
+// after a later edit.
 func TestUpdateRecordsTheGeneration(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -309,6 +310,16 @@ func TestUpdateRecordsTheGeneration(t *testing.T) {
 	}
 	if !h.observe(t, cr).ResourceUpToDate {
 		t.Error("not up to date right after a write of the current generation")
+	}
+
+	// An edit away and back leaves the request as written but bumps the
+	// generation, so only the generation tells the write is older.
+	cr.Spec.ForProvider.ValidDays = new(int32(60))
+	save(t, h, cr)
+	cr.Spec.ForProvider.ValidDays = new(int32(30))
+	save(t, h, cr)
+	if h.observe(t, cr).ResourceUpToDate {
+		t.Error("up to date after spec edits made since the write")
 	}
 }
 
