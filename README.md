@@ -207,7 +207,9 @@ holds".
   than the resync interval (`--password-policy-resync`, default `1h`), and no
   other `PasswordPolicy` in the allowed namespace records a write to the same
   instance in the same second or later. Otherwise the next reconcile writes
-  the whole policy again, if the guard below lets it. Any spec edit, such as
+  the whole policy again, if the guard below lets it. This ordering assumes
+  the clocks of the provider replicas agree to within a second; with more
+  skew a later write can be missed until the next resync. Any spec edit, such as
   a `providerConfigRef` moved away and back, bumps the generation, so the
   resource writes again even when another `PasswordPolicy` wrote the instance
   meanwhile and has since been deleted or moved on. Without a spec edit the
@@ -221,11 +223,14 @@ holds".
   instance. A failed write is recorded the same way, since Rauthy may have
   applied it: it may store the policy and then fail, the provider may time out
   after sending it, or the answer may not be readable. A write Rauthy refuses
-  with a 4xx records nothing and the earlier record stands: the provider makes
-  one attempt, and Rauthy almost always checks the API key and the request
-  before it stores anything. Rarely Rauthy answers 400 after storing the
-  policy, when its cache fails to take it; the earlier record then stands, and
-  the failed reconcile writes the policy again on Crossplane's error backoff.
+  with a 4xx records nothing, and the earlier record of the same instance
+  stands: the provider makes one attempt, and Rauthy almost always checks the
+  API key and the request before it stores anything. A record of another
+  instance, left from before a `providerConfigRef` or URL change, is dropped
+  before the write, whatever the answer. Rarely Rauthy answers 400 after
+  storing the policy, when its cache fails to take it; the earlier record of
+  that instance then stands, and the failed reconcile writes the policy again
+  on Crossplane's error backoff.
   A rewrite of the same policy changes nothing in Rauthy beyond storing it
   again; it does not touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write

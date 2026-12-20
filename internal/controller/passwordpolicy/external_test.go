@@ -392,8 +392,9 @@ func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 // Update and leaves status as it was: Rauthy almost always checks the API
 // key and the payload before it stores anything (a rare 400 after storing is
 // documented in the README), and the client makes one attempt. A resource
-// that had recorded an earlier write keeps that record; one that had none
-// still has none.
+// that had recorded an earlier write to this same instance keeps that record;
+// one that had none still has none. A record of another instance is dropped
+// whatever the answer (TestRefusedMoveDropsTheRecord).
 func TestRefusedWriteKeepsTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{

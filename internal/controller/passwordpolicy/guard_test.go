@@ -207,7 +207,8 @@ func checkGuard(t *testing.T, tc guardCase) {
 		return
 	}
 	wantErr(t, err, tc.refused)
-	// A refused write is not made, so it is not recorded.
+	// A write the guard refuses is not made, so status stays as it was: no
+	// case here moves cr to another instance, whose record would be dropped.
 	if cr.Status.Backend != before.Backend || !reflect.DeepEqual(cr.Status.AtProvider, before.AtProvider) {
 		t.Errorf("status = backend %q, atProvider %+v, want %q, %+v as before the refusal",
 			cr.Status.Backend, cr.Status.AtProvider, before.Backend, before.AtProvider)

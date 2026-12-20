@@ -83,7 +83,9 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 // resource deleted or written elsewhere since, is not seen here; a config
 // moved away and back bumps cr's generation, which Observe checks instead.
 // Records are kept to the second, so a write in the same second counts as
-// later, and the guard then decides who writes again.
+// later, and the guard then decides who writes again. This ordering assumes
+// the clocks of the provider replicas agree to within a second; with more
+// skew a later write can be missed until the next resync.
 func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) (bool, error) {
 	if e.namespace == "" {
 		return false, errNoNamespace
