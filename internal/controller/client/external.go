@@ -267,7 +267,7 @@ func (e *external) clearStaleMarker(ctx context.Context, cr *v1alpha1.Client, lo
 // settleAbsentCreation requires a 404 from a GET started after the request
 // budget and queue allowance for the last POST attempt.
 func (e *external) settleAbsentCreation(ctx context.Context, cr *v1alpha1.Client, lookupStarted time.Time) error {
-	deadline := cr.Status.Ownership.CreatedAt.Add(rauthyHTTPTimeout + creationQueueAllowance)
+	deadline := cr.Status.Ownership.CreatedAt.Add(rauthyconn.HTTPTimeout + creationQueueAllowance)
 	if lookupStarted.IsZero() || !lookupStarted.After(deadline) {
 		return errCreationPending
 	}

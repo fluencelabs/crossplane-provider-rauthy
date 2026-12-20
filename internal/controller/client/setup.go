@@ -20,11 +20,10 @@ import (
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
-// rauthyHTTPTimeout is also the request budget used when settling pending creates.
-const rauthyHTTPTimeout = rauthyconn.HTTPTimeout
-
-// Allow another request budget for Rauthy's queue after a caller times out.
-const creationQueueAllowance = rauthyHTTPTimeout
+// Allow another request budget for Rauthy's queue after a caller times out:
+// rauthyconn.HTTPTimeout is also the request budget used when settling
+// pending creates.
+const creationQueueAllowance = rauthyconn.HTTPTimeout
 
 // SetupGated adds the Client controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options) error {
