@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
@@ -81,6 +82,52 @@ func TestLaterWriteSupersedes(t *testing.T) {
 	}
 	if !h.observe(t, y).ResourceUpToDate {
 		t.Error("Y, which wrote A last, does not report up to date")
+	}
+}
+
+// TestOtherRecordsThatDoNotSupersede: X wrote instance A. Another
+// PasswordPolicy's later write to another instance, or a record of A without
+// a write time, says nothing of what A holds, so X stays up to date; a later
+// write to A does not.
+func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
+	t.Parallel()
+	later := metav1.NewTime(epoch.Add(time.Minute))
+	for name, tc := range map[string]struct {
+		backend  func(h *harness) string
+		at       *metav1.Time
+		upToDate bool
+	}{
+		"later write to another instance": {
+			backend:  func(h *harness) string { return backendOf(t, h.f.srv.URL+"/b") },
+			at:       &later,
+			upToDate: true,
+		},
+		"same instance, no write time": {
+			backend:  func(h *harness) string { return backendOf(t, h.f.srv.URL) },
+			upToDate: true,
+		},
+		"later write to the same instance": {
+			backend: func(h *harness) string { return backendOf(t, h.f.srv.URL) },
+			at:      &later,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			x := newPolicy("x", time.Hour)
+			mustCreate(t, h.kube, x.DeepCopy())
+			h.mustUpdate(t, x)
+			save(t, h, x)
+
+			mustCreate(t, h.kube, newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
+				cr.Status.Backend = tc.backend(h)
+				cr.Status.AtProvider.AppliedHash = "sha256:other"
+				cr.Status.AtProvider.AppliedAt = tc.at
+			}))
+			if got := h.observe(t, x).ResourceUpToDate; got != tc.upToDate {
+				t.Errorf("X up to date = %t, want %t", got, tc.upToDate)
+			}
+		})
 	}
 }
 

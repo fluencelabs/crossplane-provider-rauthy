@@ -250,8 +250,40 @@ func TestManagementPoliciesMatchTheCRD(t *testing.T) {
 	}
 }
 
-// checkPolicies compares what the CRD and Observe say about p.
-func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) {
+// TestManagementPoliciesExpected: the sets the provider is meant to take are
+// admitted by the CRD and observed, and the rest are refused by both. The
+// exhaustive test above checks only that the two agree.
+func TestManagementPoliciesExpected(t *testing.T) {
+	t.Parallel()
+	crd := filepath.Join("..", "..", "..", "package", "crds", "rauthy.fluence.dev_passwordpolicies.yaml")
+	s := crdadmit.Schema(t, crd)
+	h := newHarness(t)
+	for _, tc := range []struct {
+		p    xpv2.ManagementPolicies
+		want bool
+	}{
+		{p: xpv2.ManagementPolicies{}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll, xpv2.ManagementActionAll}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionObserve}},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionUpdate}},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionCreate,
+			xpv2.ManagementActionDelete, xpv2.ManagementActionLateInitialize,
+		}},
+	} {
+		if got := admitted(t, s, tc.p); got != tc.want {
+			t.Errorf("%v: CRD admits %t, want %t", tc.p, got, tc.want)
+		}
+		cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) { cr.Spec.ManagementPolicies = tc.p })
+		if _, err := h.connect(t, cr).Observe(context.Background(), cr); (err == nil) != tc.want {
+			t.Errorf("%v: Observe error = %v, want accepted %t", tc.p, err, tc.want)
+		}
+	}
+}
+
+// admitted tells whether the CRD schema s admits a PasswordPolicy with p.
+func admitted(t *testing.T, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) bool {
 	t.Helper()
 	listed := make([]any, len(p))
 	for i, a := range p {
@@ -266,11 +298,17 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 			"managementPolicies": listed,
 		},
 	}
-	admitted := len(crdadmit.Validate(t, s, obj, nil)) == 0
+	return len(crdadmit.Validate(t, s, obj, nil)) == 0
+}
+
+// checkPolicies compares what the CRD and Observe say about p.
+func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) {
+	t.Helper()
+	ok := admitted(t, s, p)
 	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) { cr.Spec.ManagementPolicies = p })
 	_, err := h.connect(t, cr).Observe(context.Background(), cr)
-	if admitted != (err == nil) {
-		t.Errorf("%v: admitted %t, but Observe error = %v", p, admitted, err)
+	if ok != (err == nil) {
+		t.Errorf("%v: admitted %t, but Observe error = %v", p, ok, err)
 		return
 	}
 	if err == nil {
