@@ -188,28 +188,38 @@ func IsClientError(err error) bool {
 	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
-// ShownError is err as a resource may show it. An answer from Rauthy is
-// returned as it is: method, path, status and Rauthy's message name no host.
-// A refused redirect is the exception: its message names where it pointed,
-// which a relative Location takes from the config's url, so it keeps only its
-// method, path and status. Any other failure, made before Rauthy answered or
-// while reading the answer, names the address dialled, the host looked up or
-// the certificate's names, so it becomes ErrRequestFailed with a class of
-// failure that names no host: Timeout, Canceled, DNSFailure,
-// ConnectionRefused, ConnectionReset, TLSFailure, UndecodableResponse or
-// Unknown. The provider log has the cause.
+// ShownError is err as a resource may show it. An answer in Rauthy's own
+// envelope, or with no message, is returned as it is: method, path, status
+// and Rauthy's message name no host. Any other answer keeps only its method,
+// path and status, so a 4xx is still a client error: a body not in Rauthy's
+// envelope, such as a proxy's error page, may name hosts, and a refused
+// redirect names where it pointed, which a relative Location takes from the
+// config's url. Any other failure, made before Rauthy answered or while
+// reading the answer, names the address dialled, the host looked up or the
+// certificate's names, so it becomes ErrRequestFailed with a class of failure
+// that names no host: Timeout, Canceled, DNSFailure, ConnectionRefused,
+// ConnectionReset, TLSFailure, UndecodableResponse or Unknown. The provider
+// log has the cause.
 func ShownError(err error) error {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	switch {
 	case err == nil:
 		return nil
 	case ok && apiErr.StatusCode >= http.StatusMultipleChoices && apiErr.StatusCode < http.StatusBadRequest:
-		return &rauthy.APIError{Method: apiErr.Method, Path: apiErr.Path, StatusCode: apiErr.StatusCode,
-			Message: "redirect refused; the provider log has where it pointed"}
+		return answerWithout(apiErr, "redirect refused; the provider log has where it pointed")
+	case ok && apiErr.ErrorCode == "" && apiErr.Message != "":
+		return answerWithout(apiErr, "the answer was not Rauthy's; the provider log has its body")
 	case ok:
 		return err
 	}
 	return fmt.Errorf("%w with reason %s; the provider log has the cause", ErrRequestFailed, failureClass(err))
+}
+
+// answerWithout is apiErr with message in place of its own.
+func answerWithout(apiErr *rauthy.APIError, message string) error {
+	return &rauthy.APIError{
+		Method: apiErr.Method, Path: apiErr.Path, StatusCode: apiErr.StatusCode, Message: message,
+	}
 }
 
 // failureClass names the class of a failure that is not an answer from

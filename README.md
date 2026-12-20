@@ -621,9 +621,10 @@ account.
 automatically. It must not carry a query or fragment, and the provider does not
 follow redirects: a `url` that answers 3xx fails, a `Client` with a message
 naming where it pointed. A `PasswordPolicy` whose write fails before Rauthy
-answers, or is redirected, shows only a class of failure such as
-`ConnectionRefused` or `DNSFailure`, since the cause names Rauthy's address;
-the provider log has the cause. `issuerURL` is the issuer published to consumers; it defaults to
+answers shows only a class of failure such as `ConnectionRefused` or
+`DNSFailure`, since the cause names Rauthy's address; one redirected, or
+answered with a body that is not Rauthy's own error, such as a proxy's error
+page, shows only the status. The provider log has the cause. `issuerURL` is the issuer published to consumers; it defaults to
 `url` with the `/auth/v1/` path, including the trailing slash reported by
 discovery. This is only right when consumers reach Rauthy at
 the same address as the provider.

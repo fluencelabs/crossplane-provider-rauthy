@@ -142,38 +142,70 @@ func TestShownErrorClassifies(t *testing.T) {
 	}
 }
 
-// TestShownErrorKeepsRauthysAnswer: Rauthy's answer names no host and is
-// returned as it is, a 4xx still a client error; a refused redirect keeps its
-// status but not where it pointed.
+// TestShownErrorKeepsRauthysAnswer: an answer in Rauthy's envelope, or with
+// no message, names no host and is returned as it is, a 4xx still a client
+// error.
 func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	t.Parallel()
 	if got := rauthyconn.ShownError(nil); got != nil {
 		t.Errorf("ShownError(nil) = %v, want nil", got)
 	}
-	for _, status := range []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusBadGateway} {
-		err := fmt.Errorf("wrapped: %w", &rauthy.APIError{
-			Method: http.MethodPut, Path: "/password_policy", StatusCode: status, Message: "refused",
-		})
+	for _, answer := range []*rauthy.APIError{
+		{StatusCode: http.StatusBadRequest, ErrorCode: "BadRequest", Message: "Invalid input: length_min"},
+		{StatusCode: http.StatusTooManyRequests, ErrorCode: "TooManyRequests", Message: "slow down"},
+		{StatusCode: http.StatusBadGateway, ErrorCode: "Connection", Message: "database unavailable"},
+		{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"},
+		{StatusCode: http.StatusNotFound},
+	} {
+		answer.Method, answer.Path = http.MethodPut, "/password_policy"
+		err := fmt.Errorf("wrapped: %w", answer)
 		got := rauthyconn.ShownError(err)
 		if got != err { //nolint:errorlint // The very error must come back.
 			t.Errorf("ShownError(%q) = %q, want it unchanged", err, got)
 		}
-		if want := status < http.StatusInternalServerError; rauthyconn.IsClientError(got) != want {
+		if want := answer.StatusCode < http.StatusInternalServerError; rauthyconn.IsClientError(got) != want {
 			t.Errorf("IsClientError(ShownError(%q)) = %t, want %t", err, !want, want)
 		}
 	}
-	err := fmt.Errorf("wrapped: %w", &rauthy.APIError{
-		Method: http.MethodPut, Path: "/password_policy", StatusCode: http.StatusTemporaryRedirect,
-		Message: "redirect refused: the server pointed to https://rauthy.internal:443",
-	})
-	got := rauthyconn.ShownError(err)
-	apiErr, ok := errors.AsType[*rauthy.APIError](got)
-	if !ok || apiErr.StatusCode != http.StatusTemporaryRedirect || apiErr.Path != "/password_policy" {
-		t.Fatalf("ShownError(%q) = %q, want the 307 kept", err, got)
-	}
-	for _, part := range hiddenParts() {
-		if strings.Contains(got.Error(), part) {
-			t.Errorf("ShownError(%q) = %q names %q", err, got, part)
-		}
+}
+
+// TestShownErrorHidesForeignAnswers: an answer not in Rauthy's envelope, such
+// as a proxy's error page, and a refused redirect keep their method, path and
+// status, so a 4xx is still a client error, but not their message, which may
+// name a host.
+func TestShownErrorHidesForeignAnswers(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]*rauthy.APIError{
+		"proxy 502": {StatusCode: http.StatusBadGateway, Message: "502 Bad Gateway: upstream 10.0.3.7:443 refused"},
+		"proxy 404": {StatusCode: http.StatusNotFound, Message: "no route to rauthy.internal"},
+		"redirect": {
+			StatusCode: http.StatusTemporaryRedirect,
+			Message:    "redirect refused: the server pointed to https://rauthy.internal:443",
+		},
+		"redirect with an envelope": {
+			StatusCode: http.StatusPermanentRedirect, ErrorCode: "Moved",
+			Message: "redirect refused: the server pointed to https://rauthy.internal:443",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer.Method, answer.Path = http.MethodPut, "/password_policy"
+			err := fmt.Errorf("wrapped: %w", answer)
+			got := rauthyconn.ShownError(err)
+			apiErr, ok := errors.AsType[*rauthy.APIError](got)
+			if !ok || apiErr.StatusCode != answer.StatusCode || apiErr.Method != answer.Method ||
+				apiErr.Path != answer.Path {
+				t.Fatalf("ShownError(%q) = %q, want its method, path and status kept", err, got)
+			}
+			if want := answer.StatusCode >= http.StatusBadRequest &&
+				answer.StatusCode < http.StatusInternalServerError; rauthyconn.IsClientError(got) != want {
+				t.Errorf("IsClientError(ShownError(%q)) = %t, want %t", err, !want, want)
+			}
+			for _, part := range hiddenParts() {
+				if strings.Contains(got.Error(), part) {
+					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
+				}
+			}
+		})
 	}
 }
