@@ -200,17 +200,23 @@ holds".
 
 - **When it writes.** `status.atProvider` records the last write:
   `appliedHash`, a hash of the Rauthy instance and the request body;
-  `appliedAt`; and `policy`, the policy Rauthy returned. The resource is up to
-  date while `appliedHash` matches the current spec and Rauthy instance and
-  `appliedAt` is younger than the resync interval (`--password-policy-resync`,
-  default `1h`), and no other `PasswordPolicy` in the allowed namespace
-  records a write to the same instance in the same second or later. Otherwise
-  the next reconcile writes the whole policy again, if the guard below lets
-  it. A resource whose config now names another instance drops its record at
-  its next write attempt, before the guard runs, even if that write fails; so
-  a config moved away and back does not bring an old record back. A write
-  Rauthy accepts without returning the policy it applied is not recorded and
-  is retried. A rewrite of the same policy changes nothing in Rauthy beyond
+  `appliedAt`; `appliedGeneration`, the object's `metadata.generation` at that
+  write; and `policy`, the policy Rauthy returned. The resource is up to date
+  while `appliedHash` matches the current spec and Rauthy instance,
+  `appliedGeneration` matches the current generation, `appliedAt` is younger
+  than the resync interval (`--password-policy-resync`, default `1h`), and no
+  other `PasswordPolicy` in the allowed namespace records a write to the same
+  instance in the same second or later. Otherwise the next reconcile writes
+  the whole policy again, if the guard below lets it. Any spec edit, such as
+  a `providerConfigRef` moved away and back, bumps the generation, so the
+  resource writes again even when another `PasswordPolicy` wrote the instance
+  meanwhile and has since been deleted or moved on. Editing the
+  `ClusterProviderConfig` URL away and back does not change the resource's
+  generation, so that is not caught this way. A write Rauthy accepts without
+  returning the policy it applied is recorded with `appliedAt` and
+  `status.backend` but no `appliedHash` or `policy`: the resource retries it,
+  and other `PasswordPolicy` objects stop trusting their own records of that
+  instance. A rewrite of the same policy changes nothing in Rauthy beyond
   storing it again; it does not touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write
   as an out-of-date resource, so every resync goes through its update path:
@@ -238,7 +244,7 @@ holds".
   sent again only at the next resync or when the spec or the Rauthy instance
   changes.
 - **One per Rauthy instance.** `status.backend` records the Rauthy instance
-  (a hash of its URL, as for `Client` ownership) once a write succeeds.
+  (a hash of its URL, as for `Client` ownership) once Rauthy accepts a write.
   Before every write the provider reads, uncached, the `PasswordPolicy`
   objects in the allowed namespace and refuses to write while another one
   that is not being deleted, and whose config still points at the same
