@@ -74,11 +74,14 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 // superseded tells whether another PasswordPolicy in the allowed namespace
 // recorded a write to this Rauthy instance no earlier than cr's, so that
 // cr's record no longer tells what the instance holds. That happens when the
-// guard let the other one write while cr's config pointed elsewhere, and
-// cr's config came back before cr wrote again. The other one need not still
-// point here or exist beyond its deletion timestamp: its write stands until
-// overwritten. Records are kept to the second, so a write in the same second
-// counts as later, and the guard then decides who writes again.
+// guard let the other one write while cr's config could not be read, or over
+// cr as the older of the two, a write Rauthy did not confirm included. The
+// other one need not still point here or exist beyond its deletion
+// timestamp: its write stands until overwritten. A record that is gone, of a
+// resource deleted or written elsewhere since, is not seen here; a config
+// moved away and back bumps cr's generation, which Observe checks instead.
+// Records are kept to the second, so a write in the same second counts as
+// later, and the guard then decides who writes again.
 func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) (bool, error) {
 	if e.namespace == "" {
 		return false, errNoNamespace

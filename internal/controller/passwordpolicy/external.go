@@ -44,8 +44,9 @@ type api interface {
 
 // external writes one PasswordPolicy to Rauthy. The policy cannot be read, so
 // status.atProvider, the record of the last write, stands in for it: the
-// resource is up to date while that write is of the current spec to the
-// current backend and younger than resync.
+// resource is up to date while that write is of the current spec, at the
+// current generation, to the current backend, younger than resync and not
+// superseded by another PasswordPolicy's later write.
 type external struct {
 	api     api
 	backend string
@@ -73,10 +74,16 @@ func (e *external) Observe(ctx context.Context, cr *v1alpha1.PasswordPolicy) (ma
 	}
 	want := request(&cr.Spec.ForProvider)
 	at := cr.Status.AtProvider
-	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt)
+	// A spec edit, such as a config moved away and back, bumps the
+	// generation, so the record of a write made before it is not trusted:
+	// another PasswordPolicy may have written the instance meanwhile and left
+	// no record of it since.
+	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt) &&
+		at.AppliedGeneration == cr.GetGeneration()
 	if upToDate {
 		superseded, err := e.superseded(ctx, cr)
 		if err != nil {
+			cr.SetConditions(xpv2.Unavailable())
 			return managed.ExternalObservation{}, err
 		}
 		upToDate = !superseded
@@ -121,19 +128,22 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	if err != nil {
 		return managed.ExternalUpdate{}, fmt.Errorf("cannot write the Rauthy password policy: %w", err)
 	}
+	now := metav1.NewTime(e.clock.Now())
+	cr.Status.Backend = e.backend
 	// The client decodes an empty body into the zero policy, which no valid
-	// spec asks for: Rauthy did not say what it applied, so nothing is
-	// recorded and the write is retried.
+	// spec asks for: Rauthy applied the write without saying what it applied.
+	// The write is recorded without a hash, so it is retried, and another
+	// PasswordPolicy's record of this instance is no longer trusted.
 	if got == nil || *got == (rauthy.PasswordPolicy{}) {
+		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
 		return managed.ExternalUpdate{}, errNoEcho
 	}
-	now := metav1.NewTime(e.clock.Now())
 	cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{
-		AppliedHash: appliedHash(e.backend, want),
-		AppliedAt:   &now,
-		Policy:      values(got),
+		AppliedHash:       appliedHash(e.backend, want),
+		AppliedAt:         &now,
+		AppliedGeneration: cr.GetGeneration(),
+		Policy:            values(got),
 	}
-	cr.Status.Backend = e.backend
 	cr.SetConditions(echoCondition(want, *got))
 	return managed.ExternalUpdate{}, nil
 }

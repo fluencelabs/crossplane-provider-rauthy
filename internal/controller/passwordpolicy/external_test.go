@@ -3,6 +3,7 @@ package passwordpolicy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
@@ -310,6 +312,31 @@ func TestUpdateFailureKeepsTheRecord(t *testing.T) {
 	}
 }
 
+// TestObserveListFails: when Observe cannot list PasswordPolicies to tell
+// whether another one wrote since, it fails, and a resource that was
+// Available is no longer.
+func TestObserveListFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	h.mustUpdate(t, cr)
+	if c := ready(cr); c.Status != corev1.ConditionTrue {
+		t.Fatalf("after Update: Ready = %v, want True", c)
+	}
+	h.intercept(
+		interceptor.Funcs{List: func(context.Context, kube.WithWatch, kube.ObjectList, ...kube.ListOption) error {
+			return errors.New("etcd is down")
+		}},
+	)
+	_, err := h.connect(t, cr).Observe(context.Background(), cr)
+	if err == nil || !strings.Contains(err.Error(), "cannot list PasswordPolicies") {
+		t.Errorf("Observe = %v, want it to say it cannot list PasswordPolicies", err)
+	}
+	if c := ready(cr); c.Status != corev1.ConditionFalse {
+		t.Errorf("Ready = %v, want False", c)
+	}
+}
+
 // TestConnectionSecretRefused: a PasswordPolicy publishes nothing, so asking
 // it to is an error rather than silently ignored.
 func TestConnectionSecretRefused(t *testing.T) {
@@ -380,8 +407,9 @@ func TestConnectTracksUsage(t *testing.T) {
 }
 
 // TestUpdateEmptyEcho: a PUT answered 2xx without a body did not confirm the
-// policy Rauthy applied, so the write is not recorded and the resource
-// retries.
+// policy Rauthy applied. The write is recorded with its time and backend, so
+// other PasswordPolicies see it, but without a hash or a policy, so the
+// resource retries.
 func TestUpdateEmptyEcho(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
@@ -394,8 +422,15 @@ func TestUpdateEmptyEcho(t *testing.T) {
 				t.Fatal("Update succeeded on a PUT answered without the applied policy")
 			}
 			at := cr.Status.AtProvider
-			if at.AppliedHash != "" || at.AppliedAt != nil || at.Policy != nil || cr.Status.Backend != "" {
-				t.Errorf("unconfirmed write recorded: atProvider %+v, backend %q", at, cr.Status.Backend)
+			if at.AppliedHash != "" || at.Policy != nil {
+				t.Errorf("unconfirmed write recorded as confirmed: atProvider %+v", at)
+			}
+			recorded := at.AppliedAt != nil && at.AppliedAt.Time.Equal(epoch)
+			if !recorded || cr.Status.Backend != backendOf(t, h.f.srv.URL) {
+				t.Errorf("accepted write not recorded: atProvider %+v, backend %q", at, cr.Status.Backend)
+			}
+			if o := h.observe(t, cr); o.ResourceUpToDate {
+				t.Error("Observe reports up to date after an unconfirmed write")
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package passwordpolicy_test
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -83,17 +84,119 @@ func TestLaterWriteSupersedes(t *testing.T) {
 	}
 }
 
+// TestMoveAwayAndReturnRewrites: X writes instance A; its config moves to B,
+// where Connect fails, so X keeps its record of A; Y writes A, then moves to
+// C or is deleted, which leaves no record of Y's write to A; X's config
+// returns to A within resync. A holds Y's policy, so X writes again.
+func TestMoveAwayAndReturnRewrites(t *testing.T) {
+	t.Parallel()
+	leaves := map[string]func(t *testing.T, h *harness, y *v1alpha1.PasswordPolicy){
+		"Y moves to C": func(t *testing.T, h *harness, y *v1alpha1.PasswordPolicy) {
+			t.Helper()
+			mustCreate(t, h.kube, providerConfig("c", h.f.srv.URL+"/c"))
+			y.Spec.ProviderConfigReference.Name = "c"
+			save(t, h, y)
+			h.mustUpdate(t, y)
+			save(t, h, y)
+		},
+		"Y is deleted": func(t *testing.T, h *harness, y *v1alpha1.PasswordPolicy) {
+			t.Helper()
+			if err := h.kube.Delete(t.Context(), y); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, leave := range leaves {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			x := newPolicy("x", time.Hour)
+			mustCreate(t, h.kube, x.DeepCopy())
+			h.mustUpdate(t, x)
+			save(t, h, x)
+
+			// No config b exists, so Connect fails and X's record of A stays.
+			x.Spec.ProviderConfigReference.Name = "b"
+			save(t, h, x)
+			if _, err := h.conn.Connect(t.Context(), x); err == nil {
+				t.Fatal("Connect to the missing config b succeeded")
+			}
+
+			h.clock.Step(time.Minute)
+			y := newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
+				cr.Spec.ForProvider.ValidDays = new(int32(30))
+			})
+			mustCreate(t, h.kube, y.DeepCopy())
+			h.mustUpdate(t, y)
+			save(t, h, y)
+			leave(t, h, y)
+
+			x.Spec.ProviderConfigReference.Name = "default"
+			save(t, h, x)
+			if h.observe(t, x).ResourceUpToDate {
+				t.Fatal("X reports up to date on its record of A, but Y wrote A after it")
+			}
+			puts := h.f.count(http.MethodPut)
+			h.mustUpdate(t, x)
+			if n := h.f.count(http.MethodPut) - puts; n != 1 {
+				t.Errorf("X made %d PUTs to A, want 1", n)
+			}
+		})
+	}
+}
+
+// TestUnechoedWriteSupersedes: Y writes instance A; X, older and recording
+// A too, is let write over it, and Rauthy applies the write without returning
+// the policy. Y's record no longer tells what A holds, and X keeps A.
+func TestUnechoedWriteSupersedes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	y := newPolicy("y", 0)
+	mustCreate(t, h.kube, y.DeepCopy())
+	h.mustUpdate(t, y)
+	save(t, h, y)
+
+	h.clock.Step(time.Minute)
+	x := newPolicy("x", time.Hour, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Status.Backend = backendOf(t, h.f.srv.URL)
+	})
+	mustCreate(t, h.kube, x.DeepCopy())
+	h.f.emptyPut = http.StatusNoContent
+	puts := h.f.count(http.MethodPut)
+	if err := h.update(t, x); err == nil {
+		t.Fatal("Update succeeded on a PUT answered without the applied policy")
+	}
+	if n := h.f.count(http.MethodPut) - puts; n != 1 {
+		t.Fatalf("X made %d PUTs, want the guard to let it write once", n)
+	}
+	save(t, h, x)
+	h.f.emptyPut = 0
+
+	if h.observe(t, y).ResourceUpToDate {
+		t.Error("Y reports up to date, but X wrote A after it")
+	}
+	if h.observe(t, x).ResourceUpToDate {
+		t.Error("X reports up to date on a write Rauthy did not confirm")
+	}
+	wantErr(t, h.update(t, y), passwordpolicy.ErrSingleton)
+}
+
 // save stores cr's spec and status in the fake API server, as the reconciler
-// and the user would.
+// and the user would, and bumps the generation when the spec changes, as the
+// API server does; cr gets the stored generation.
 func save(t *testing.T, h *harness, cr *v1alpha1.PasswordPolicy) {
 	t.Helper()
 	stored := &v1alpha1.PasswordPolicy{}
 	if err := h.kube.Get(t.Context(), kube.ObjectKeyFromObject(cr), stored); err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(stored.Spec, cr.Spec) {
+		stored.Generation++
+	}
 	stored.Spec = *cr.Spec.DeepCopy()
 	stored.Status = *cr.Status.DeepCopy()
 	if err := h.kube.Update(t.Context(), stored); err != nil {
 		t.Fatal(err)
 	}
+	cr.Generation = stored.Generation
 }
