@@ -79,7 +79,9 @@ func (e *external) Observe(ctx context.Context, cr *v1alpha1.PasswordPolicy) (ma
 	// the generation, so the record of a write made before it is not trusted:
 	// another PasswordPolicy may have written the instance meanwhile and left
 	// no record of it since. Editing a ClusterProviderConfig's url away and
-	// back bumps nothing; superseded alone guards against that.
+	// back bumps nothing: superseded sees such a write only while the other
+	// record is still there, and once it is gone the window ends at the next
+	// resync.
 	upToDate := at.AppliedHash == appliedHash(e.backend, want) && e.fresh(at.AppliedAt) &&
 		at.AppliedGeneration == cr.GetGeneration()
 	if upToDate {
@@ -140,31 +142,24 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	// Rauthy does not echo below: the cost is one more write from each
 	// PasswordPolicy that stops trusting its record. A 3xx, which the client
 	// does not follow, was not applied, but is recorded as unconfirmed too, so
-	// that one rule covers every failure but a 4xx.
+	// that one rule covers every failure but a 4xx. The transport's error
+	// names the instance's address, so only the log gets it.
 	if err != nil {
-		// The transport's error names the instance's address; only the log
-		// gets it.
 		e.log.Info("Cannot write the Rauthy password policy",
 			"resource", kube.ObjectKeyFromObject(cr).String(), "error", err.Error())
 		err = fmt.Errorf("cannot write the Rauthy password policy: %w", rauthyconn.ShownError(err))
-		// A 4xx: the write was almost always refused before anything was
-		// stored.
-		if rauthyconn.IsClientError(err) {
-			return managed.ExternalUpdate{}, err
+		if !rauthyconn.IsClientError(err) {
+			e.recordUnconfirmed(cr, now)
 		}
-		cr.Status.Backend = e.backend
-		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
 		return managed.ExternalUpdate{}, err
 	}
-	cr.Status.Backend = e.backend
 	// The client decodes an empty body into the zero policy, which no valid
 	// spec asks for: Rauthy applied the write without saying what it applied.
-	// The write is recorded without a hash, so it is retried, and another
-	// PasswordPolicy's record of this instance is no longer trusted.
 	if got == nil || *got == (rauthy.PasswordPolicy{}) {
-		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
+		e.recordUnconfirmed(cr, now)
 		return managed.ExternalUpdate{}, errNoEcho
 	}
+	cr.Status.Backend = e.backend
 	cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{
 		AppliedHash:       appliedHash(e.backend, want),
 		AppliedAt:         &now,
@@ -173,6 +168,14 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	}
 	cr.SetConditions(echoCondition(want, *got))
 	return managed.ExternalUpdate{}, nil
+}
+
+// recordUnconfirmed records a write to this instance at now that Rauthy did
+// not confirm: without a hash, so it is retried, and another PasswordPolicy's
+// record of this instance is no longer trusted.
+func (e *external) recordUnconfirmed(cr *v1alpha1.PasswordPolicy, now metav1.Time) {
+	cr.Status.Backend = e.backend
+	cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
 }
 
 // Delete leaves the policy in Rauthy as it is. Observe reports a deleted

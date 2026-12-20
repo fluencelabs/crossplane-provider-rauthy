@@ -17,6 +17,11 @@ import (
 //nolint:gochecknoglobals // A test hook.
 var Differences = differences
 
+// Kind exposes kind to the external tests.
+//
+//nolint:gochecknoglobals // A test hook.
+var Kind = kind
+
 // NewConnector exposes newConnector to the external tests.
 //
 //nolint:gochecknoglobals // A test hook.

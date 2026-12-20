@@ -45,16 +45,16 @@ type Options struct {
 
 // SetupGated adds the PasswordPolicy controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options, po Options) error {
-	return mrsetup.SetupGated(mgr, o, Kind(), func(mgr ctrl.Manager, o controller.Options) error {
+	return mrsetup.SetupGated(mgr, o, kind(), func(mgr ctrl.Manager, o controller.Options) error {
 		return Setup(mgr, o, po)
 	})
 }
 
-// Kind is how the PasswordPolicy controller is built. It reconciles one
+// kind is how the PasswordPolicy controller is built. It reconciles one
 // resource at a time: the singleton guard reads which PasswordPolicies record
 // an instance before the PUT and the record is written only after it, so two
 // reconciles at once could both pass the guard and both write.
-func Kind() mrsetup.Kind {
+func kind() mrsetup.Kind {
 	return mrsetup.Kind{
 		GroupVersionKind:        v1alpha1.PasswordPolicyGroupVersionKind,
 		Object:                  &v1alpha1.PasswordPolicy{},
@@ -65,7 +65,7 @@ func Kind() mrsetup.Kind {
 
 // Setup adds a controller that reconciles PasswordPolicy managed resources.
 func Setup(mgr ctrl.Manager, o controller.Options, po Options) error {
-	k := Kind()
+	k := kind()
 	return mrsetup.Setup(mgr, o, k,
 		managed.WithTypedExternalConnector[*v1alpha1.PasswordPolicy](connectorFor(mgr, po, mrsetup.Logger(o, k))),
 	)
