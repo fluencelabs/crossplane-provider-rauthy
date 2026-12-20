@@ -124,18 +124,14 @@ func BackendOf(url string) (string, error) {
 }
 
 // clientFor builds the Rauthy client for url and key and derives its
-// Backend; either failure is ErrUnusableURL. key must not be blank, so that
-// only the url can be what the client refuses.
+// Backend; a client that cannot be built is ErrUnusableURL. key must not be
+// blank, so that only the url can be what the client refuses.
 func clientFor(url, key string) (*rauthy.Client, string, error) {
 	api, err := newClient(url, key)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
 	}
-	b, err := backendIdentity(api.BaseURL().Reveal())
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w", ErrUnusableURL, err)
-	}
-	return api, b, nil
+	return api, BackendIdentity(api.BaseURL().Reveal()), nil
 }
 
 // configName is the name of the ClusterProviderConfig mg references.
@@ -161,23 +157,19 @@ func getConfig(ctx context.Context, c kube.Reader, name string) (*v1alpha1.Clust
 	return pc, nil
 }
 
-// backendIdentity is BackendIdentity; tests replace it.
-//
-//nolint:gochecknoglobals // A test seam for a failure no url reaches.
-var backendIdentity = BackendIdentity
-
 // BackendIdentity names the Rauthy instance in an ownership record by a hash
 // of its scheme, host and API root path. Userinfo, query and fragment are
 // dropped, and the path is hashed, so nothing of the ProviderConfig URL
-// reaches a resource's status, which tenants can read.
-func BackendIdentity(base string) (string, error) {
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", fmt.Errorf("cannot parse the Rauthy URL: %w", err)
+// reaches a resource's status, which tenants can read. base is a client's
+// base URL, which rauthy.New has already parsed and normalised, so it parses;
+// were it not to, the whole of base is hashed instead.
+func BackendIdentity(base string) string {
+	id := base
+	if u, err := url.Parse(base); err == nil {
+		id = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 	}
-	id := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 	sum := sha256.Sum256([]byte("rauthy-backend-v1\x00" + id))
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // readAPIKey reads the API key from its Secret through r.

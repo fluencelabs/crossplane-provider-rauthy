@@ -11,14 +11,8 @@ import (
 // not change which instance it names.
 func TestBackendIdentityPublishesNoURL(t *testing.T) {
 	t.Parallel()
-	a, err := rauthyconn.BackendIdentity("https://operator:syntheticpassword@auth.example.com/syntheticprefix/auth/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := rauthyconn.BackendIdentity("https://auth.example.com/syntheticprefix/auth/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := rauthyconn.BackendIdentity("https://operator:syntheticpassword@auth.example.com/syntheticprefix/auth/v1")
+	b := rauthyconn.BackendIdentity("https://auth.example.com/syntheticprefix/auth/v1")
 	if a != b {
 		t.Errorf("userinfo changed the identity: %q != %q", a, b)
 	}
@@ -38,14 +32,8 @@ func TestBackendIdentityDistinguishesAPIRootPaths(t *testing.T) {
 	} {
 		t.Run(paths[0]+" vs "+paths[1], func(t *testing.T) {
 			t.Parallel()
-			a, err := rauthyconn.BackendIdentity("https://auth.example.com" + paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := rauthyconn.BackendIdentity("https://auth.example.com" + paths[1])
-			if err != nil {
-				t.Fatal(err)
-			}
+			a := rauthyconn.BackendIdentity("https://auth.example.com" + paths[0])
+			b := rauthyconn.BackendIdentity("https://auth.example.com" + paths[1])
 			if a == b {
 				t.Fatalf("different API root paths share backend identity %q", a)
 			}
@@ -62,10 +50,7 @@ func TestBackendOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := rauthyconn.BackendIdentity("https://auth.example.com/auth/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := rauthyconn.BackendIdentity("https://auth.example.com/auth/v1")
 	if got != want {
 		t.Errorf("BackendOf = %q, want %q", got, want)
 	}

@@ -118,10 +118,7 @@ func NewExternal(
 	issuer string,
 	proofKey rauthy.Secret,
 ) managed.TypedExternalClient[*v1alpha1.Client] {
-	backend, err := rauthyconn.BackendIdentity(c.BaseURL().Reveal())
-	if err != nil {
-		panic(err) // rauthy.New accepted this URL, so it parses.
-	}
+	backend := rauthyconn.BackendIdentity(c.BaseURL().Reveal())
 	return newExternal(c, status, reader, nil, issuer, backend, proofKey, &atomic.Bool{})
 }
 

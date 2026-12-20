@@ -354,11 +354,7 @@ func TestSingletonGuardOneWriter(t *testing.T) {
 
 func backendOf(t *testing.T, url string) string {
 	t.Helper()
-	b, err := rauthyconn.BackendIdentity(url + "/auth/v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	return rauthyconn.BackendIdentity(url + "/auth/v1")
 }
 
 func mustCreate(t *testing.T, kc kube.Client, o kube.Object) {
