@@ -39,7 +39,9 @@ func (k Kind) GroupKind() string {
 
 // SetupGated runs setup once k's CRD is present, through the gate of o. A
 // setup that fails then panics, since the gate has no way to return an error.
-func SetupGated(mgr ctrl.Manager, o controller.Options, k Kind, setup func(ctrl.Manager, controller.Options) error) error {
+func SetupGated(
+	mgr ctrl.Manager, o controller.Options, k Kind, setup func(ctrl.Manager, controller.Options) error,
+) error {
 	o.Gate.Register(func() {
 		if err := setup(mgr, o); err != nil {
 			panic(fmt.Errorf("cannot set up the %s controller: %w", k.GroupVersionKind.Kind, err))
