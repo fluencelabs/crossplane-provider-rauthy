@@ -15,6 +15,8 @@ import (
 const (
 	policyPath = "/auth/v1/password_policy"
 	testKey    = "crossplane$abc123"
+	// redirectPath is where a 3xx failPut points its Location.
+	redirectPath = "/redirect-target"
 )
 
 // policyFields are the keys of the PUT body. Every write must carry all of
@@ -43,7 +45,10 @@ type fakeRauthy struct {
 	// echo, when set, turns the stored policy into the one the PUT returns.
 	echo func(rauthy.PasswordPolicy) rauthy.PasswordPolicy
 	// failPut, when set, is the status every PUT is answered with instead.
+	// A 3xx carries a Location pointing at redirectPath on this server.
 	failPut int
+	// redirected counts the requests that reached redirectPath.
+	redirected int
 	// emptyPut, when set, is the 2xx status every PUT is answered with, with
 	// no body, after the policy is stored.
 	emptyPut int
@@ -70,6 +75,13 @@ func newFakeRauthy(t *testing.T) *fakeRauthy {
 }
 
 func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == redirectPath {
+		f.mu.Lock()
+		f.redirected++
+		f.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
 	if !strings.HasSuffix(r.URL.Path, policyPath) {
 		http.NotFound(w, r)
 		return
@@ -81,6 +93,9 @@ func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Header.Get("Authorization") != "API-Key "+testKey, r.Method == http.MethodGet:
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == http.MethodPut && f.failPut != 0:
+		if f.failPut >= 300 && f.failPut < 400 {
+			w.Header().Set("Location", redirectPath)
+		}
 		w.WriteHeader(f.failPut)
 	case r.Method == http.MethodPut:
 		hang = f.put(w, r)
@@ -125,6 +140,12 @@ func (f *fakeRauthy) put(w http.ResponseWriter, r *http.Request) bool {
 		_ = json.NewEncoder(w).Encode(p)
 	}
 	return false
+}
+
+func (f *fakeRauthy) redirects() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.redirected
 }
 
 func (f *fakeRauthy) count(method string) int {

@@ -343,9 +343,9 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 // TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails other than
 // by a 4xx fails Update and replaces the record of the earlier write with one
 // of a write at this time that is not confirmed: Rauthy may have stored the
-// policy before failing. A 3xx counts too: the client does not follow it and
-// cannot tell what was stored behind it. The resource stays due for another
-// write.
+// policy before failing. A 3xx counts too: the client refuses to follow its
+// Location, so the PUT is not replayed elsewhere, and it cannot tell what was
+// stored behind it. The resource stays due for another write.
 func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
@@ -361,7 +361,14 @@ func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 			h.clock.Step(time.Minute)
 			cr.Spec.ForProvider.ValidDays = new(int32(30))
 			h.f.failPut = status
+			puts := h.f.count(http.MethodPut)
 			err := h.update(t, cr)
+			if n := h.f.count(http.MethodPut) - puts; n != 1 {
+				t.Errorf("%d PUTs reached the policy endpoint, want 1", n)
+			}
+			if n := h.f.redirects(); n != 0 {
+				t.Errorf("%d requests followed the redirect, want none", n)
+			}
 			if apiErr, ok := errors.AsType[*rauthy.APIError](err); !ok || apiErr.StatusCode != status {
 				t.Fatalf("Update error = %v, want APIError with status %d", err, status)
 			}
