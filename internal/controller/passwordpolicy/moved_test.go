@@ -287,6 +287,31 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
 	}
 }
 
+// TestUpdateRecordsTheGeneration: a write after a spec edit records the
+// generation the edit made, so the resource is up to date at it.
+func TestUpdateRecordsTheGeneration(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	mustCreate(t, h.kube, cr.DeepCopy())
+	h.mustUpdate(t, cr)
+	save(t, h, cr)
+
+	cr.Spec.ForProvider.ValidDays = new(int32(30))
+	save(t, h, cr)
+	if cr.Generation < 1 {
+		t.Fatalf("generation = %d after a spec edit, want at least 1", cr.Generation)
+	}
+	h.mustUpdate(t, cr)
+	save(t, h, cr)
+	if got := cr.Status.AtProvider.AppliedGeneration; got != cr.Generation {
+		t.Errorf("appliedGeneration = %d, want %d", got, cr.Generation)
+	}
+	if !h.observe(t, cr).ResourceUpToDate {
+		t.Error("not up to date right after a write of the current generation")
+	}
+}
+
 // save stores cr's spec and status in the fake API server, as the reconciler
 // and the user would, and bumps the generation when the spec changes, as the
 // API server does; cr gets the stored generation.
