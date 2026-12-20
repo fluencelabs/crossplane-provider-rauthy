@@ -99,11 +99,11 @@ func TestEnvPasswordPolicyLifecycle(t *testing.T) {
 	}
 
 	puts := f.count("PUT")
-	time.Sleep(2 * time.Second)
-	if n := f.count("PUT"); n != puts {
-		t.Errorf("%d PUTs while polling an up-to-date policy, want none", n-puts)
-	}
-	eventually(t, "the resync write", func() bool { return f.count("PUT") > puts })
+	checkNotRewritten(t, kc, first, got.Status.AtProvider.AppliedAt)
+	eventually(t, "the resync write", func() bool {
+		at := get(t, kc, first).Status.AtProvider.AppliedAt
+		return f.count("PUT") > puts && at != nil && got.Status.AtProvider.AppliedAt.Before(at)
+	})
 
 	outside := envPolicy(otherNamespace, "outside", 30)
 	mustCreate(t, kc, outside)
@@ -230,6 +230,18 @@ func poke(t *testing.T, kc kube.Client, cr *v1alpha1.PasswordPolicy) {
 	got.SetAnnotations(a)
 	if err := kc.Update(t.Context(), got); err != nil {
 		t.Fatalf("poke the PasswordPolicy: %v", err)
+	}
+}
+
+// checkNotRewritten polls an up-to-date policy for 2s and checks that the
+// write recorded at want is still the last one. A reconcile already running
+// from a cache older than that write may PUT once more, but its status update
+// conflicts and records nothing; a rewrite on polling would be recorded.
+func checkNotRewritten(t *testing.T, kc kube.Client, p *v1alpha1.PasswordPolicy, want *metav1.Time) {
+	t.Helper()
+	time.Sleep(2 * time.Second)
+	if at := get(t, kc, p).Status.AtProvider.AppliedAt; at == nil || !at.Equal(want) {
+		t.Errorf("write recorded at %v while polling an up-to-date policy, want the one at %v", at, want)
 	}
 }
 
