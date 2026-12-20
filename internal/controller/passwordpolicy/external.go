@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -126,17 +127,21 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	want := request(&cr.Spec.ForProvider)
 	got, err := e.api.UpdatePasswordPolicy(ctx, want)
 	now := metav1.NewTime(e.clock.Now())
-	// A failed write may still have been applied: Rauthy may store the policy
-	// and then fail, the client may time out after sending it, or the answer
-	// may not decode. The client reports only the last of its attempts, and an
-	// earlier one may have reached Rauthy, so no error proves the policy was
-	// not stored. A failed write is therefore recorded as unconfirmed, like
-	// one Rauthy does not echo below: the cost is one more write from each
-	// PasswordPolicy that stops trusting its record.
+	// The client makes one attempt. A 4xx means Rauthy refused the write
+	// before storing it, so the earlier record stands. Any other failure may
+	// have been applied: Rauthy may store the policy and then fail, the client
+	// may time out after sending it, or the answer may not decode. Such a
+	// write is recorded as unconfirmed, like one Rauthy does not echo below:
+	// the cost is one more write from each PasswordPolicy that stops trusting
+	// its record.
 	if err != nil {
+		err = fmt.Errorf("cannot write the Rauthy password policy: %w", err)
+		if refused(err) {
+			return managed.ExternalUpdate{}, err
+		}
 		cr.Status.Backend = e.backend
 		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
-		return managed.ExternalUpdate{}, fmt.Errorf("cannot write the Rauthy password policy: %w", err)
+		return managed.ExternalUpdate{}, err
 	}
 	cr.Status.Backend = e.backend
 	// The client decodes an empty body into the zero policy, which no valid
@@ -155,6 +160,13 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	}
 	cr.SetConditions(echoCondition(want, *got))
 	return managed.ExternalUpdate{}, nil
+}
+
+// refused tells whether err is a 4xx answer from Rauthy: the write was
+// refused before anything was stored.
+func refused(err error) bool {
+	apiErr, ok := errors.AsType[*rauthy.APIError](err)
+	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
 // Delete leaves the policy in Rauthy as it is. Observe reports a deleted

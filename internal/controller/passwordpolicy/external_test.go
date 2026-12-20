@@ -333,14 +333,15 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 	}
 }
 
-// TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails, even one
-// Rauthy refuses, fails Update and replaces the record of the earlier write
-// with one of a write at this time that is not confirmed: no error proves
-// that no attempt of it reached Rauthy. The resource stays due for another
-// write.
+// TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails other than
+// by a 4xx fails Update and replaces the record of the earlier write with one
+// of a write at this time that is not confirmed: Rauthy may have stored the
+// policy before failing. The resource stays due for another write.
 func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+	for _, status := range []int{
+		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
+	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
@@ -364,6 +365,44 @@ func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 				t.Error("Observe reports up to date after a failed write")
 			}
 		})
+	}
+}
+
+// TestRefusedWriteKeepsTheRecord: a PUT Rauthy answers with a 4xx fails
+// Update and leaves status as it was: Rauthy checks the API key and the
+// payload before it stores anything, and the client makes one attempt, so
+// nothing was written. A resource that had recorded an earlier write keeps
+// that record; one that had none still has none.
+func TestRefusedWriteKeepsTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{
+		http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests,
+	} {
+		for name, earlier := range map[string]bool{"earlier record": true, "no record": false} {
+			t.Run(http.StatusText(status)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t)
+				cr := newPolicy("default", 0)
+				if earlier {
+					h.mustUpdate(t, cr)
+				}
+				before := *cr.Status.DeepCopy()
+
+				h.clock.Step(time.Minute)
+				cr.Spec.ForProvider.ValidDays = new(int32(30))
+				h.f.failPut = status
+				if err := h.update(t, cr); err == nil {
+					t.Fatal("Update succeeded, want the refused PUT reported")
+				}
+				if cr.Status.Backend != before.Backend {
+					t.Errorf("backend = %q, want %q as before the refused write", cr.Status.Backend, before.Backend)
+				}
+				if !reflect.DeepEqual(cr.Status.AtProvider, before.AtProvider) {
+					t.Errorf("atProvider = %+v, want %+v as before the refused write",
+						cr.Status.AtProvider, before.AtProvider)
+				}
+			})
+		}
 	}
 }
 
