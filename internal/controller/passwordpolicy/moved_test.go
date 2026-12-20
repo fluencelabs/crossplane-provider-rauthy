@@ -367,18 +367,21 @@ func TestUnechoedWriteSupersedes(t *testing.T) {
 // unconfirmed, and Y's record no longer tells what A holds.
 func TestFailedWriteSupersedes(t *testing.T) {
 	t.Parallel()
-	for name, fail := range map[string]func(f *fakeRauthy){
-		"undecodable 2xx body": func(f *fakeRauthy) { f.garbledPut = true },
-		"timeout after send":   func(f *fakeRauthy) { f.hangPut = true },
+	for name, tc := range map[string]struct {
+		fail  func(f *fakeRauthy)
+		class string
+	}{
+		"undecodable 2xx body": {fail: func(f *fakeRauthy) { f.garbledPut = true }, class: "UndecodableResponse"},
+		"timeout after send":   {fail: func(f *fakeRauthy) { f.hangPut = true }, class: "Timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkFailedWriteSupersedes(t, fail)
+			checkFailedWriteSupersedes(t, tc.fail, tc.class)
 		})
 	}
 }
 
-func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
+func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy), class string) {
 	t.Helper()
 	h := newHarness(t)
 	y := newPolicy("y", 0)
@@ -397,9 +400,11 @@ func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
 	fail(h.f)
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	if _, err := e.Update(ctx, x); err == nil {
+	_, err := e.Update(ctx, x)
+	if err == nil {
 		t.Fatal("Update succeeded, want the failed write reported")
 	}
+	wantFailureClass(t, err, class)
 	if p := h.f.stored(); p == nil || p.LengthMin != 20 || h.f.count(http.MethodPut) != 2 {
 		t.Fatalf("Rauthy saw %d PUTs and holds %+v, want X's policy stored after Y's",
 			h.f.count(http.MethodPut), p)

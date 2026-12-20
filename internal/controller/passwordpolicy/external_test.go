@@ -290,6 +290,10 @@ func TestManagementPoliciesExpected(t *testing.T) {
 			xpv2.ManagementActionUpdate, xpv2.ManagementActionLateInitialize,
 		}, want: true},
 		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionDelete, xpv2.ManagementActionLateInitialize, xpv2.ManagementActionUpdate,
+			xpv2.ManagementActionCreate, xpv2.ManagementActionObserve,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
 			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionDelete,
 		}},
 		{p: xpv2.ManagementPolicies{
@@ -462,6 +466,8 @@ func TestFailedWriteNamesNoAddress(t *testing.T) {
 		// fail makes the next PUT fail and returns the URL written to and
 		// what the error must not name.
 		fail func(t *testing.T, h *harness) (string, []string)
+		// class is the failure class the error shows; empty for an answer.
+		class string
 		// api, when set, replaces the Rauthy client.
 		api func(context.Context, rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error)
 	}{
@@ -471,12 +477,13 @@ func TestFailedWriteNamesNoAddress(t *testing.T) {
 				t.Fatal(err)
 			}
 			return refusingURL, []string{"127.0.0.1", "127.0.0.1:1"}
-		}},
+		}, class: "ConnectionRefused"},
 		"lookup failed": {
 			fail: func(_ *testing.T, h *harness) (string, []string) {
 				return h.f.srv.URL, []string{"rauthy.internal", "10.96.0.10"}
 			},
-			api: func(context.Context, rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error) { return nil, lookupErr },
+			api:   func(context.Context, rauthy.PasswordPolicy) (*rauthy.PasswordPolicy, error) { return nil, lookupErr },
+			class: "DNSFailure",
 		},
 		"redirect refused": {fail: func(_ *testing.T, h *harness) (string, []string) {
 			h.f.failPut = http.StatusTemporaryRedirect
@@ -493,18 +500,26 @@ func TestFailedWriteNamesNoAddress(t *testing.T) {
 				passwordpolicy.SetAPI(e, tc.api)
 			}
 			_, err := e.Update(t.Context(), cr)
-			checkNoAddress(t, h, cr, err, target, hidden)
+			checkNoAddress(t, h, cr, err, target, hidden, tc.class)
 		})
 	}
 }
 
-// checkNoAddress checks that err, from a write to target that failed, names
+// checkNoAddress checks that err, from a write to target that failed, shows
+// the failure class, or a refused redirect when class is empty, names
 // none of hidden, that the provider log names each, and that the write is
 // recorded as unconfirmed.
-func checkNoAddress(t *testing.T, h *harness, cr *v1alpha1.PasswordPolicy, err error, target string, hidden []string) {
+func checkNoAddress(
+	t *testing.T, h *harness, cr *v1alpha1.PasswordPolicy, err error, target string, hidden []string, class string,
+) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("Update succeeded, want the failed write reported")
+	}
+	if class != "" {
+		wantFailureClass(t, err, class)
+	} else if apiErr, ok := errors.AsType[*rauthy.APIError](err); !ok || apiErr.StatusCode/100 != 3 {
+		t.Errorf("error = %v, want a refused redirect", err)
 	}
 	for _, s := range hidden {
 		if strings.Contains(err.Error(), s) {

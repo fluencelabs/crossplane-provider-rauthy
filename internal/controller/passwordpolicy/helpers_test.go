@@ -26,6 +26,7 @@ import (
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
 const (
@@ -237,6 +238,15 @@ func (h *harness) mustUpdate(t *testing.T, cr *v1alpha1.PasswordPolicy) {
 }
 
 func ready(cr *v1alpha1.PasswordPolicy) xpv2.Condition { return cr.GetCondition(xpv2.TypeReady) }
+
+// wantFailureClass checks that err is a failed request to Rauthy shown with
+// reason class.
+func wantFailureClass(t *testing.T, err error, class string) {
+	t.Helper()
+	if !errors.Is(err, rauthyconn.ErrRequestFailed) || !strings.Contains(err.Error(), "reason "+class+";") {
+		t.Errorf("error = %v, want %v with reason %s", err, rauthyconn.ErrRequestFailed, class)
+	}
+}
 
 func wantErr(t *testing.T, err, target error) {
 	t.Helper()

@@ -18,20 +18,22 @@ func TestFailedFirstWriteClaims(t *testing.T) {
 	for name, tc := range map[string]struct {
 		fail    func(f *fakeRauthy)
 		claimed bool
+		// class is the failure class the error shows; empty for an answer.
+		class string
 	}{
 		"500":                {fail: func(f *fakeRauthy) { f.failPut = http.StatusInternalServerError }, claimed: true},
-		"timeout after send": {fail: func(f *fakeRauthy) { f.hangPut = true }, claimed: true},
+		"timeout after send": {fail: func(f *fakeRauthy) { f.hangPut = true }, claimed: true, class: "Timeout"},
 		"401":                {fail: func(f *fakeRauthy) { f.failPut = http.StatusUnauthorized }},
 		"429":                {fail: func(f *fakeRauthy) { f.failPut = http.StatusTooManyRequests }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkFailedFirstWrite(t, tc.fail, tc.claimed)
+			checkFailedFirstWrite(t, tc.fail, tc.claimed, tc.class)
 		})
 	}
 }
 
-func checkFailedFirstWrite(t *testing.T, fail func(f *fakeRauthy), claimed bool) {
+func checkFailedFirstWrite(t *testing.T, fail func(f *fakeRauthy), claimed bool, class string) {
 	t.Helper()
 	h := newHarness(t)
 	x := newPolicy("x", 0)
@@ -41,8 +43,12 @@ func checkFailedFirstWrite(t *testing.T, fail func(f *fakeRauthy), claimed bool)
 	h.f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	if _, err := h.connect(t, x).Update(ctx, x); err == nil {
+	_, err := h.connect(t, x).Update(ctx, x)
+	if err == nil {
 		t.Fatal("Update succeeded, want the failed write reported")
+	}
+	if class != "" {
+		wantFailureClass(t, err, class)
 	}
 	// The reconciler persists status after a failed Update too.
 	save(t, h, x)
@@ -52,7 +58,7 @@ func checkFailedFirstWrite(t *testing.T, fail func(f *fakeRauthy), claimed bool)
 
 	y := newPolicy("y", time.Hour)
 	mustCreate(t, h.kube, y.DeepCopy())
-	err := h.update(t, y)
+	err = h.update(t, y)
 	if claimed {
 		wantErr(t, err, passwordpolicy.ErrSingleton)
 		return
