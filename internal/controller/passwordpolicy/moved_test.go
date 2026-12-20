@@ -158,15 +158,17 @@ func TestLaterWriteSupersedes(t *testing.T) {
 // TestOtherRecordsThatDoNotSupersede: X wrote instance A. Another
 // PasswordPolicy's later write to another instance, or a record of A without
 // a write time, says nothing of what A holds, so X stays up to date; a later
-// write to A does not, nor one in the same second, nor one by a resource
-// being deleted.
+// write to A does not, nor one in the same second, even one made earlier
+// within that second, nor one by a resource being deleted.
 func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 	t.Parallel()
 	later := metav1.NewTime(epoch.Add(time.Minute))
 	sameSecond := metav1.NewTime(epoch)
 	for name, tc := range map[string]struct {
-		backend  func(h *harness) string
-		at       *metav1.Time
+		backend func(h *harness) string
+		at      *metav1.Time
+		// xAfter is how long after epoch X writes.
+		xAfter   time.Duration
 		deleting bool
 		upToDate bool
 	}{
@@ -187,6 +189,11 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 			backend: func(h *harness) string { return backendOf(t, h.f.srv.URL) },
 			at:      &sameSecond,
 		},
+		"same instance, write earlier in the same second": {
+			backend: func(h *harness) string { return backendOf(t, h.f.srv.URL) },
+			at:      &sameSecond,
+			xAfter:  700 * time.Millisecond,
+		},
 		"later write to the same instance, writer being deleted": {
 			backend:  func(h *harness) string { return backendOf(t, h.f.srv.URL) },
 			at:       &later,
@@ -196,10 +203,16 @@ func TestOtherRecordsThatDoNotSupersede(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
+			h.clock.Step(tc.xAfter)
 			x := newPolicy("x", time.Hour)
 			mustCreate(t, h.kube, x.DeepCopy())
 			h.mustUpdate(t, x)
 			save(t, h, x)
+			// The reconciler observes X as stored, its write time in whole
+			// seconds; save does not refresh x.
+			if err := h.kube.Get(t.Context(), kube.ObjectKeyFromObject(x), x); err != nil {
+				t.Fatal(err)
+			}
 
 			y := newPolicy("y", 0, func(cr *v1alpha1.PasswordPolicy) {
 				cr.Status.Backend = tc.backend(h)
