@@ -623,8 +623,8 @@ follow redirects: a `url` that answers 3xx fails, a `Client` with a message
 naming where it pointed. A `PasswordPolicy` whose write fails before Rauthy
 answers shows only a class of failure such as `ConnectionRefused` or
 `DNSFailure`, since the cause names Rauthy's address; one redirected, or
-answered with a body that is not Rauthy's own error, such as a proxy's error
-page, shows only the status. The provider log has the cause. `issuerURL` is the issuer published to consumers; it defaults to
+answered without one of Rauthy's own error codes, such as by a gateway's error
+page or JSON error, shows only the status. The provider log has the cause. `issuerURL` is the issuer published to consumers; it defaults to
 `url` with the `/auth/v1/` path, including the trailing slash reported by
 discovery. This is only right when consumers reach Rauthy at
 the same address as the provider.

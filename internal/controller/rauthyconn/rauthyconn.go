@@ -188,18 +188,35 @@ func IsClientError(err error) bool {
 	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
-// ShownError is err as a resource may show it. An answer in Rauthy's own
-// envelope, or with no message, is returned as it is: method, path, status
-// and Rauthy's message name no host. Any other answer keeps only its method,
-// path and status, so a 4xx is still a client error: a body not in Rauthy's
-// envelope, such as a proxy's error page, may name hosts, and a refused
-// redirect names where it pointed, which a relative Location takes from the
-// config's url. Any other failure, made before Rauthy answered or while
-// reading the answer, names the address dialled, the host looked up or the
-// certificate's names, so it becomes ErrRequestFailed with a class of failure
-// that names no host: Timeout, Canceled, DNSFailure, ConnectionRefused,
-// ConnectionReset, TLSFailure, UndecodableResponse or Unknown. The provider
-// log has the cause.
+// isRauthyErrorCode reports whether code is one of Rauthy v0.37.2's
+// ErrorResponseType codes that serialise as a string (src/error/src/lib.rs).
+// The ones that carry data, such as TooManyRequests, serialise as an object,
+// which rauthy-go reads as no code and no message.
+func isRauthyErrorCode(code string) bool {
+	switch code {
+	case "BadRequest", "Blocked", "Connection", "CSRFTokenError", "Database", "DatabaseIo", "Disabled",
+		"Encryption", "Forbidden", "Internal", "invalid_grant", "invalid_client_metadata", "invalid_target",
+		"JwtToken", "JoseError", "MfaRequired", "NoSession", "NotFound", "PasswordExpired", "PasswordRefresh",
+		"PreconditionRequired", "Scim", "SessionExpired", "SessionTimeout", "Timeout", "Unauthorized",
+		"NotAccepted":
+		return true
+	}
+	return false
+}
+
+// ShownError is err as a resource may show it. An answer under one of
+// Rauthy's own error codes, or with neither code nor message, is returned as
+// it is: method, path, status and Rauthy's message name no host. Any other
+// answer keeps only its method, path and status, so a 4xx is still a client
+// error: rauthy-go takes the code from the error key of any JSON body, and a
+// body not from Rauthy's error type, such as a gateway's error, may name
+// hosts in its code or message; a refused redirect names where it pointed,
+// which a relative Location takes from the config's url. Any other failure,
+// made before Rauthy answered or while reading the answer, names the address
+// dialled, the host looked up or the certificate's names, so it becomes
+// ErrRequestFailed with a class of failure that names no host: Timeout,
+// Canceled, DNSFailure, ConnectionRefused, ConnectionReset, TLSFailure,
+// UndecodableResponse or Unknown. The provider log has the cause.
 func ShownError(err error) error {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	switch {
@@ -207,10 +224,10 @@ func ShownError(err error) error {
 		return nil
 	case ok && apiErr.StatusCode >= http.StatusMultipleChoices && apiErr.StatusCode < http.StatusBadRequest:
 		return answerWithout(apiErr, "redirect refused; the provider log has where it pointed")
-	case ok && apiErr.ErrorCode == "" && apiErr.Message != "":
-		return answerWithout(apiErr, "the answer was not Rauthy's; the provider log has its body")
-	case ok:
+	case ok && (isRauthyErrorCode(apiErr.ErrorCode) || apiErr.ErrorCode == "" && apiErr.Message == ""):
 		return err
+	case ok:
+		return answerWithout(apiErr, "the answer carried no Rauthy error code; the provider log has its body")
 	}
 	return fmt.Errorf("%w with reason %s; the provider log has the cause", ErrRequestFailed, failureClass(err))
 }

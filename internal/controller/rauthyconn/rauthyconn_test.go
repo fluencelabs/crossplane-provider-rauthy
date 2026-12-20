@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -142,9 +143,9 @@ func TestShownErrorClassifies(t *testing.T) {
 	}
 }
 
-// TestShownErrorKeepsRauthysAnswer: an answer in Rauthy's envelope, or with
-// no message, names no host and is returned as it is, a 4xx still a client
-// error.
+// TestShownErrorKeepsRauthysAnswer: an answer under one of Rauthy's own
+// error codes, or with neither code nor message, names no host and is
+// returned as it is, a 4xx still a client error.
 func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	t.Parallel()
 	if got := rauthyconn.ShownError(nil); got != nil {
@@ -152,7 +153,7 @@ func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	}
 	for _, answer := range []*rauthy.APIError{
 		{StatusCode: http.StatusBadRequest, ErrorCode: "BadRequest", Message: "Invalid input: length_min"},
-		{StatusCode: http.StatusTooManyRequests, ErrorCode: "TooManyRequests", Message: "slow down"},
+		{StatusCode: http.StatusTooManyRequests},
 		{StatusCode: http.StatusBadGateway, ErrorCode: "Connection", Message: "database unavailable"},
 		{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"},
 		{StatusCode: http.StatusNotFound},
@@ -169,8 +170,8 @@ func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	}
 }
 
-// TestShownErrorHidesForeignAnswers: an answer not in Rauthy's envelope, such
-// as a proxy's error page, and a refused redirect keep their method, path and
+// TestShownErrorHidesForeignAnswers: an answer without one of Rauthy's own
+// error codes, such as a proxy's error page, and a refused redirect keep their method, path and
 // status, so a 4xx is still a client error, but not their message, which may
 // name a host.
 func TestShownErrorHidesForeignAnswers(t *testing.T) {
@@ -202,6 +203,83 @@ func TestShownErrorHidesForeignAnswers(t *testing.T) {
 				t.Errorf("IsClientError(ShownError(%q)) = %t, want %t", err, !want, want)
 			}
 			for _, part := range hiddenParts() {
+				if strings.Contains(got.Error(), part) {
+					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
+				}
+			}
+		})
+	}
+}
+
+// answered is the error rauthy-go returns for a PUT answered with status and
+// body.
+func answered(t *testing.T, status int, body string) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := rauthyconn.NewClient(srv.URL, "test$key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.UpdatePasswordPolicy(t.Context(), rauthy.PasswordPolicy{LengthMin: 8, LengthMax: 128})
+	if err == nil {
+		t.Fatalf("PUT answered %d %s succeeded", status, body)
+	}
+	return err
+}
+
+// TestShownErrorOnAnswers: an answer as rauthy-go parses it off the wire
+// keeps its message only under one of Rauthy's own error codes. A gateway's
+// JSON error, whose error key rauthy-go also takes as the code, and Rauthy's
+// own plain-text 400 keep only their method, path and status.
+func TestShownErrorOnAnswers(t *testing.T) {
+	t.Parallel()
+	const replaced = "the answer carried no Rauthy error code; the provider log has its body"
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		// kept is whether the very error comes back.
+		kept bool
+	}{
+		"gateway JSON with a message": {
+			status: http.StatusBadGateway,
+			body:   `{"error":"Bad Gateway","message":"Connection refused: rauthy-svc.auth.svc/10.1.2.3:8080"}`,
+		},
+		"gateway JSON with only an error": {
+			status: http.StatusBadGateway, body: `{"error":"rauthy-svc:8080 unreachable"}`,
+		},
+		"Actix plain text": {
+			status: http.StatusBadRequest, body: "Json deserialize error: unknown field `rauthy-svc:8080`",
+		},
+		"Rauthy envelope": {
+			status: http.StatusBadRequest, kept: true,
+			body: `{"timestamp":1700000000,"error":"BadRequest","message":"Invalid input: length_min"}`,
+		},
+		"Rauthy error carrying data": {
+			status: http.StatusTooManyRequests, kept: true,
+			body: `{"timestamp":1700000000,"error":{"TooManyRequests":1700000060},"message":"slow down"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := answered(t, tc.status, tc.body)
+			got := rauthyconn.ShownError(err)
+			if tc.kept {
+				if got != err { //nolint:errorlint // The very error must come back.
+					t.Errorf("ShownError(%q) = %q, want it unchanged", err, got)
+				}
+				return
+			}
+			apiErr, ok := errors.AsType[*rauthy.APIError](got)
+			if !ok || apiErr.Method != http.MethodPut || apiErr.Path != "/password_policy" ||
+				apiErr.StatusCode != tc.status || apiErr.ErrorCode != "" || apiErr.Message != replaced {
+				t.Errorf("ShownError(%q) = %q, want only its method, path and status", err, got)
+			}
+			for _, part := range []string{"rauthy-svc", "10.1.2.3", "8080"} {
 				if strings.Contains(got.Error(), part) {
 					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
 				}
