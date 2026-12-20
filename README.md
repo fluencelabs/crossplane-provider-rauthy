@@ -218,8 +218,10 @@ holds".
   and other `PasswordPolicy` objects stop trusting their own records of that
   instance. A failed write is recorded the same way, since Rauthy may have
   applied it: it may store the policy and then fail, the provider may time out
-  after sending it, or the answer may not be readable, and no error proves
-  that none of the client's attempts reached Rauthy. A rewrite of the same policy changes nothing in Rauthy beyond
+  after sending it, or the answer may not be readable. A write Rauthy refuses
+  with a 4xx records nothing and the earlier record stands: the provider makes
+  one attempt, and Rauthy checks the API key and the request before it stores
+  anything. A rewrite of the same policy changes nothing in Rauthy beyond
   storing it again; it does not touch users' password expiry.
 - **What a resync looks like.** The managed reconciler sees an expired write
   as an out-of-date resource, so every resync goes through its update path:
@@ -247,13 +249,14 @@ holds".
   sent again only at the next resync or when the spec or the Rauthy instance
   changes.
 - **One per Rauthy instance.** `status.backend` records the Rauthy instance
-  (a hash of its URL, as for `Client` ownership) once Rauthy accepts a write.
+  (a hash of its URL, as for `Client` ownership) once a write may have
+  reached it; a write Rauthy refuses with a 4xx records nothing.
   Before every write the provider reads, uncached, the `PasswordPolicy`
   objects in the allowed namespace and refuses to write while another one
   that is not being deleted, and whose config still points at the same
   instance, has written to it: the first writer wins. If both have written,
   the older one wins: created earlier, then the earlier name, so of the two
-  exactly one keeps writing. One that has never written blocks nothing.
+  exactly one keeps writing. One that records no instance blocks nothing.
   `PasswordPolicy` objects in other namespaces are ignored, since they are
   never written. One provider process writes one `PasswordPolicy` at a time,
   so within it two cannot both pass the check before either has recorded its

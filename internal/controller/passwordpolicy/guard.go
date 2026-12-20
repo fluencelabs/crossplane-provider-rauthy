@@ -31,9 +31,11 @@ var errNoNamespace = errors.New(
 // claims it when its status records the instance, its config still points at
 // the instance, and either cr records it not or the other one is older. So
 // the first resource to write keeps the instance, and of two that both wrote
-// the older one does. A resource that never wrote claims nothing. The
-// refusal does not name the other resource; the provider's log does. Without
-// an allowed namespace it refuses rather than look in every namespace.
+// the older one does. A resource records the instance once a write may have
+// reached it, not when Rauthy refused the write with a 4xx, and a resource
+// that records no instance claims nothing. The refusal does not name the
+// other resource; the provider's log does. Without an allowed namespace it
+// refuses rather than look in every namespace.
 func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPolicy) error {
 	if e.namespace == "" {
 		return errNoNamespace
