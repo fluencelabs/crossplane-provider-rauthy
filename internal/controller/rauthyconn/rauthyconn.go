@@ -204,38 +204,45 @@ func isRauthyErrorCode(code string) bool {
 	return false
 }
 
-// ShownError is err as a resource may show it. An answer under one of
-// Rauthy's own error codes, or with neither code nor message, is returned as
-// it is: method, path, status and Rauthy's message name no host. Any other
-// answer keeps only its method, path and status, so a 4xx is still a client
-// error: rauthy-go takes the code from the error key of any JSON body, and a
-// body not from Rauthy's error type, such as a gateway's error, may name
-// hosts in its code or message; a refused redirect names where it pointed,
-// which a relative Location takes from the config's url. Any other failure,
-// made before Rauthy answered or while reading the answer, names the address
+// ShownError is err as a resource may show it. An answer keeps its method,
+// path and status, so a 4xx is still a client error, but never a message:
+// rauthy-go takes the code and the message from the error and message keys of
+// any JSON body, so a gateway in front of Rauthy can send the same shape as
+// Rauthy's errors with a message naming hosts. An answer under one of
+// Rauthy's own error codes keeps the code; one with neither code nor message
+// is returned as it is; any other keeps neither, since a body not from Rauthy
+// may name hosts in its code too. A redirect refused with a response keeps
+// only its method, path and status, since it names where it pointed, which a
+// relative Location takes from the config's url. Any other failure, made
+// before Rauthy answered or while reading the answer, names the address
 // dialled, the host looked up or the certificate's names, so it becomes
 // ErrRequestFailed with a class of failure that names no host: Timeout,
 // Canceled, DNSFailure, ConnectionRefused, ConnectionReset, TLSFailure,
-// UndecodableResponse or Unknown. The provider log has the cause.
+// UndecodableResponse or Unknown. A redirect whose Location does not parse
+// fails before there is a response, so it is shown as reason Unknown. The
+// provider log has the cause, or the message of an answer.
 func ShownError(err error) error {
 	apiErr, ok := errors.AsType[*rauthy.APIError](err)
 	switch {
 	case err == nil:
 		return nil
 	case ok && apiErr.StatusCode >= http.StatusMultipleChoices && apiErr.StatusCode < http.StatusBadRequest:
-		return answerWithout(apiErr, "redirect refused; the provider log has where it pointed")
-	case ok && (isRauthyErrorCode(apiErr.ErrorCode) || apiErr.ErrorCode == "" && apiErr.Message == ""):
+		return answerWithout(apiErr, "", "redirect refused; the provider log has where it pointed")
+	case ok && isRauthyErrorCode(apiErr.ErrorCode):
+		return answerWithout(apiErr, apiErr.ErrorCode,
+			"Rauthy code "+apiErr.ErrorCode+"; the provider log has its message")
+	case ok && apiErr.ErrorCode == "" && apiErr.Message == "":
 		return err
 	case ok:
-		return answerWithout(apiErr, "the answer carried no Rauthy error code; the provider log has its body")
+		return answerWithout(apiErr, "", "the answer carried no Rauthy error code; the provider log has its body")
 	}
 	return fmt.Errorf("%w with reason %s; the provider log has the cause", ErrRequestFailed, failureClass(err))
 }
 
-// answerWithout is apiErr with message in place of its own.
-func answerWithout(apiErr *rauthy.APIError, message string) error {
+// answerWithout is apiErr with code and message in place of its own.
+func answerWithout(apiErr *rauthy.APIError, code, message string) error {
 	return &rauthy.APIError{
-		Method: apiErr.Method, Path: apiErr.Path, StatusCode: apiErr.StatusCode, Message: message,
+		Method: apiErr.Method, Path: apiErr.Path, StatusCode: apiErr.StatusCode, ErrorCode: code, Message: message,
 	}
 }
 
@@ -262,8 +269,8 @@ func failureClass(err error) string {
 	return "Unknown"
 }
 
-// isTLSFailure reports a failed TLS handshake: a certificate the client
-// rejects, a peer that does not speak TLS, or an alert the server sent, which
+// isTLSFailure reports a TLS failure: a certificate the client rejects, a
+// peer that does not speak TLS, or a fatal TLS alert the server sent, which
 // crypto/tls reports over TCP as a *net.OpError with Op "remote error".
 func isTLSFailure(err error) bool {
 	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "remote error" {

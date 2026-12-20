@@ -143,7 +143,8 @@ func TestShownErrorClassifies(t *testing.T) {
 }
 
 // TestShownErrorKeepsRauthysAnswer: an answer under one of Rauthy's own
-// error codes, or with neither code nor message, names no host and is
+// error codes keeps its code, method, path, status and client-error class,
+// but not its message; one with neither code nor message names no host and is
 // returned as it is, a 4xx still a client error.
 func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	t.Parallel()
@@ -152,11 +153,14 @@ func TestShownErrorKeepsRauthysAnswer(t *testing.T) {
 	}
 	for _, answer := range []*rauthy.APIError{
 		{StatusCode: http.StatusBadRequest, ErrorCode: "BadRequest", Message: "Invalid input: length_min"},
-		{StatusCode: http.StatusTooManyRequests},
 		{StatusCode: http.StatusBadGateway, ErrorCode: "Connection", Message: "database unavailable"},
 		{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"},
-		{StatusCode: http.StatusNotFound},
 	} {
+		answer.Method, answer.Path = http.MethodPut, "/password_policy"
+		err := fmt.Errorf("wrapped: %w", answer)
+		checkCodeOnly(t, err, rauthyconn.ShownError(err), answer.ErrorCode)
+	}
+	for _, answer := range []*rauthy.APIError{{StatusCode: http.StatusTooManyRequests}, {StatusCode: http.StatusNotFound}} {
 		answer.Method, answer.Path = http.MethodPut, "/password_policy"
 		err := fmt.Errorf("wrapped: %w", answer)
 		got := rauthyconn.ShownError(err)
@@ -266,6 +270,100 @@ func handshakeFailed(t *testing.T, trusting bool) (string, error) {
 	return srv.Listener.Addr().String(), err
 }
 
+// TestShownErrorDropsMessagesUnderRauthyCodes: rauthy-go takes the code and
+// the message from the error and message keys of any JSON body, so a gateway
+// in front of Rauthy may answer under one of Rauthy's own codes with a message
+// naming hosts. Under a Rauthy code the shown error keeps the code, method,
+// path and status, so a 4xx is still a client error, but never the message.
+func TestShownErrorDropsMessagesUnderRauthyCodes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		status     int
+		body, code string
+	}{
+		"ext-authz 401": {
+			status: http.StatusUnauthorized, code: "Unauthorized",
+			body: `{"error":"Unauthorized","message":"ext-authz at authz.internal.svc:9001 (10.0.4.7) rejected the request"}`,
+		},
+		"gateway 504": {
+			status: http.StatusGatewayTimeout, code: "Timeout",
+			body: `{"error":"Timeout","message":"upstream 10.0.0.5:8080 timed out"}`,
+		},
+		"Spring-style 403": {
+			status: http.StatusForbidden, code: "Forbidden",
+			body: `{"timestamp":"2026-12-20T10:00:00.000+00:00","status":403,"error":"Forbidden",` +
+				`"message":"denied by rauthy-svc.auth.svc/10.1.2.3:8080","path":"/auth/v1/password_policy"}`,
+		},
+		"Rauthy envelope": {
+			status: http.StatusBadRequest, code: "BadRequest",
+			body: `{"timestamp":1700000000,"error":"BadRequest","message":"Invalid input: length_min"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := answered(t, tc.status, tc.body)
+			checkCodeOnly(t, err, rauthyconn.ShownError(err), tc.code)
+			for _, part := range []string{"authz.internal", "9001", "10.0.4.7", "10.0.0.5", "8080", "rauthy-svc", "10.1.2.3"} {
+				if got := rauthyconn.ShownError(err); strings.Contains(got.Error(), part) {
+					t.Errorf("ShownError(%q) = %q names %q", err, got, part)
+				}
+			}
+		})
+	}
+}
+
+// checkCodeOnly checks that got, shown for the answer err, keeps its code,
+// method, path, status and client-error class, but not its message.
+func checkCodeOnly(t *testing.T, err, got error, code string) {
+	t.Helper()
+	answer, _ := errors.AsType[*rauthy.APIError](err)
+	apiErr, ok := errors.AsType[*rauthy.APIError](got)
+	if !ok || apiErr.Method != answer.Method || apiErr.Path != answer.Path ||
+		apiErr.StatusCode != answer.StatusCode || apiErr.ErrorCode != code {
+		t.Fatalf("ShownError(%q) = %q, want its code %s, method, path and status kept", err, got, code)
+	}
+	want := fmt.Sprintf("%s %s: HTTP %d: ", answer.Method, answer.Path, answer.StatusCode)
+	if !strings.HasPrefix(got.Error(), want) || !strings.Contains(got.Error(), code) {
+		t.Errorf("ShownError(%q) = %q, want it to start with %q and name %s", err, got, want, code)
+	}
+	if answer.Message != "" && strings.Contains(got.Error(), answer.Message) {
+		t.Errorf("ShownError(%q) = %q keeps the message %q", err, got, answer.Message)
+	}
+	if client := rauthyconn.IsClientError(err); rauthyconn.IsClientError(got) != client {
+		t.Errorf("IsClientError(ShownError(%q)) = %t, want %t", err, !client, client)
+	}
+}
+
+// TestShownErrorOnUnparseableRedirect: a redirect whose Location does not
+// parse fails before there is an answer to show, so it is shown as reason
+// Unknown, naming nothing of the Location or the server.
+func TestShownErrorOnUnparseableRedirect(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://[rauthy.internal")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := rauthyconn.NewClient(srv.URL, "test$key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.UpdatePasswordPolicy(t.Context(), rauthy.PasswordPolicy{LengthMin: 8, LengthMax: 128})
+	if _, isAnswer := errors.AsType[*rauthy.APIError](err); err == nil || isAnswer {
+		t.Fatalf("PUT redirected to an unparseable Location = %v, want a failure without an answer", err)
+	}
+	got := rauthyconn.ShownError(err)
+	if !errors.Is(got, rauthyconn.ErrRequestFailed) || !strings.Contains(got.Error(), "reason Unknown;") {
+		t.Errorf("ShownError(%q) = %q, want reason Unknown", err, got)
+	}
+	host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	for _, part := range []string{"rauthy.internal", host, port} {
+		if strings.Contains(got.Error(), part) {
+			t.Errorf("ShownError(%q) = %q names %q", err, got, part)
+		}
+	}
+}
+
 // answered is the error rauthy-go returns for a PUT answered with status and
 // body.
 func answered(t *testing.T, status int, body string) error {
@@ -288,9 +386,10 @@ func answered(t *testing.T, status int, body string) error {
 }
 
 // TestShownErrorOnAnswers: an answer as rauthy-go parses it off the wire
-// keeps its message only under one of Rauthy's own error codes. A gateway's
-// JSON error, whose error key rauthy-go also takes as the code, and Rauthy's
-// own plain-text 400 keep only their method, path and status.
+// without one of Rauthy's own error codes, a gateway's JSON error, whose
+// error key rauthy-go takes as the code, or Rauthy's own plain-text 400, keeps
+// only its method, path and status. One of Rauthy's errors carrying data,
+// which rauthy-go reads as neither code nor message, comes back as it is.
 func TestShownErrorOnAnswers(t *testing.T) {
 	t.Parallel()
 	const replaced = "the answer carried no Rauthy error code; the provider log has its body"
@@ -309,10 +408,6 @@ func TestShownErrorOnAnswers(t *testing.T) {
 		},
 		"Actix plain text": {
 			status: http.StatusBadRequest, body: "Json deserialize error: unknown field `rauthy-svc:8080`",
-		},
-		"Rauthy envelope": {
-			status: http.StatusBadRequest, kept: true,
-			body: `{"timestamp":1700000000,"error":"BadRequest","message":"Invalid input: length_min"}`,
 		},
 		"Rauthy error carrying data": {
 			status: http.StatusTooManyRequests, kept: true,
