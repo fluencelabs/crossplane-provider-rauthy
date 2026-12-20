@@ -1,6 +1,7 @@
 package passwordpolicy_test
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"testing"
@@ -226,6 +227,64 @@ func TestUnechoedWriteSupersedes(t *testing.T) {
 		t.Error("X reports up to date on a write Rauthy did not confirm")
 	}
 	wantErr(t, h.update(t, y), passwordpolicy.ErrSingleton)
+}
+
+// TestFailedWriteSupersedes: Y writes instance A; X, older and recording A
+// too, is let write over it, and Rauthy stores the policy, but X's write
+// fails afterwards: the answer cannot be decoded, or X gives up waiting for
+// it. X cannot tell whether A holds its policy, so it records the write as
+// unconfirmed, and Y's record no longer tells what A holds.
+func TestFailedWriteSupersedes(t *testing.T) {
+	t.Parallel()
+	for name, fail := range map[string]func(f *fakeRauthy){
+		"undecodable 2xx body": func(f *fakeRauthy) { f.garbledPut = true },
+		"timeout after send":   func(f *fakeRauthy) { f.hangPut = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkFailedWriteSupersedes(t, fail)
+		})
+	}
+}
+
+func checkFailedWriteSupersedes(t *testing.T, fail func(f *fakeRauthy)) {
+	t.Helper()
+	h := newHarness(t)
+	y := newPolicy("y", 0)
+	mustCreate(t, h.kube, y.DeepCopy())
+	h.mustUpdate(t, y)
+	save(t, h, y)
+
+	h.clock.Step(time.Minute)
+	backend := backendOf(t, h.f.srv.URL)
+	x := newPolicy("x", time.Hour, func(cr *v1alpha1.PasswordPolicy) { cr.Status.Backend = backend })
+	mustCreate(t, h.kube, x.DeepCopy())
+	e := h.connect(t, x)
+	fail(h.f)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := e.Update(ctx, x); err == nil {
+		t.Fatal("Update succeeded, want the failed write reported")
+	}
+	if h.f.stored() == nil || h.f.count(http.MethodPut) != 2 {
+		t.Fatalf("Rauthy saw %d PUTs, want X's write stored after Y's", h.f.count(http.MethodPut))
+	}
+	at := x.Status.AtProvider
+	if x.Status.Backend != backend || at.AppliedAt == nil || !at.AppliedAt.Time.Equal(epoch.Add(time.Minute)) {
+		t.Errorf("failed write not recorded: atProvider %+v, backend %q", at, x.Status.Backend)
+	}
+	if at.AppliedHash != "" || at.AppliedGeneration != 0 || at.Policy != nil {
+		t.Errorf("failed write recorded as confirmed: atProvider %+v", at)
+	}
+	// The reconciler persists status after a failed Update too.
+	save(t, h, x)
+
+	if h.observe(t, y).ResourceUpToDate {
+		t.Error("Y reports up to date, but X may have written A after it")
+	}
+	if h.observe(t, x).ResourceUpToDate {
+		t.Error("X reports up to date on a write that failed")
+	}
 }
 
 // save stores cr's spec and status in the fake API server, as the reconciler

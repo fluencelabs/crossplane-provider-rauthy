@@ -125,10 +125,19 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 	}
 	want := request(&cr.Spec.ForProvider)
 	got, err := e.api.UpdatePasswordPolicy(ctx, want)
+	now := metav1.NewTime(e.clock.Now())
+	// A failed write may still have been applied: Rauthy may store the policy
+	// and then fail, the client may time out after sending it, or the answer
+	// may not decode. The client reports only the last of its attempts, and an
+	// earlier one may have reached Rauthy, so no error proves the policy was
+	// not stored. A failed write is therefore recorded as unconfirmed, like
+	// one Rauthy does not echo below: the cost is one more write from each
+	// PasswordPolicy that stops trusting its record.
 	if err != nil {
+		cr.Status.Backend = e.backend
+		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{AppliedAt: &now}
 		return managed.ExternalUpdate{}, fmt.Errorf("cannot write the Rauthy password policy: %w", err)
 	}
-	now := metav1.NewTime(e.clock.Now())
 	cr.Status.Backend = e.backend
 	// The client decodes an empty body into the zero policy, which no valid
 	// spec asks for: Rauthy applied the write without saying what it applied.

@@ -322,10 +322,12 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 	}
 }
 
-// TestUpdateFailureKeepsTheRecord: a PUT that Rauthy refuses fails Update,
-// leaves the record of the earlier write as it was, and leaves the resource
-// due for another write.
-func TestUpdateFailureKeepsTheRecord(t *testing.T) {
+// TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails, even one
+// Rauthy refuses, fails Update and replaces the record of the earlier write
+// with one of a write at this time that is not confirmed: no error proves
+// that no attempt of it reached Rauthy. The resource stays due for another
+// write.
+func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -333,15 +335,19 @@ func TestUpdateFailureKeepsTheRecord(t *testing.T) {
 			h := newHarness(t)
 			cr := newPolicy("default", 0)
 			h.mustUpdate(t, cr)
-			before := cr.Status.AtProvider.DeepCopy()
 
+			h.clock.Step(time.Minute)
 			cr.Spec.ForProvider.ValidDays = new(int32(30))
 			h.f.failPut = status
 			if err := h.update(t, cr); err == nil {
 				t.Fatal("Update succeeded, want the refused PUT reported")
 			}
-			if !reflect.DeepEqual(&cr.Status.AtProvider, before) {
-				t.Errorf("atProvider = %+v, want the earlier write %+v", cr.Status.AtProvider, *before)
+			want := v1alpha1.PasswordPolicyObservation{AppliedAt: new(metav1.NewTime(epoch.Add(time.Minute)))}
+			if !reflect.DeepEqual(cr.Status.AtProvider, want) {
+				t.Errorf("atProvider = %+v, want an unconfirmed write %+v", cr.Status.AtProvider, want)
+			}
+			if b := backendOf(t, h.f.srv.URL); cr.Status.Backend != b {
+				t.Errorf("backend = %q, want %q", cr.Status.Backend, b)
 			}
 			if o := h.observe(t, cr); o.ResourceUpToDate {
 				t.Error("Observe reports up to date after a failed write")

@@ -47,6 +47,12 @@ type fakeRauthy struct {
 	// emptyPut, when set, is the 2xx status every PUT is answered with, with
 	// no body, after the policy is stored.
 	emptyPut int
+	// garbledPut, when set, answers every PUT 200 with a body that is not
+	// JSON, after the policy is stored.
+	garbledPut bool
+	// hangPut, when set, leaves every PUT unanswered after the policy is
+	// stored, until the client gives up.
+	hangPut bool
 }
 
 // newFakeRauthy starts the fake. The test fails if any GET reaches it.
@@ -69,43 +75,56 @@ func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	hang := false
 	switch {
 	case r.Header.Get("Authorization") != "API-Key "+testKey, r.Method == http.MethodGet:
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == http.MethodPut && f.failPut != 0:
 		w.WriteHeader(f.failPut)
 	case r.Method == http.MethodPut:
-		f.put(w, r)
+		hang = f.put(w, r)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+	f.mu.Unlock()
+	if hang {
+		<-r.Context().Done()
+	}
 }
 
-func (f *fakeRauthy) put(w http.ResponseWriter, r *http.Request) {
+// put stores the policy and answers, unless the PUT is to hang, which it
+// reports.
+func (f *fakeRauthy) put(w http.ResponseWriter, r *http.Request) bool {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		return
+		return false
 	}
 	var fields map[string]json.RawMessage
 	var p rauthy.PasswordPolicy
 	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &p) != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		return
+		return false
 	}
 	f.bodies = append(f.bodies, fields)
 	if f.echo != nil {
 		p = f.echo(p)
 	}
 	f.policy = &p
-	if f.emptyPut != 0 {
+	switch {
+	case f.hangPut:
+		return true
+	case f.emptyPut != 0:
 		w.WriteHeader(f.emptyPut)
-		return
+	case f.garbledPut:
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "<html>Bad Gateway</html>")
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(p)
+	return false
 }
 
 func (f *fakeRauthy) count(method string) int {
