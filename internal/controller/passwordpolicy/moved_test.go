@@ -157,6 +157,9 @@ func TestLaterWriteSupersedes(t *testing.T) {
 	save(t, h, y)
 
 	setURL(t, h, "default", h.f.srv.URL)
+	if err := h.kube.Get(t.Context(), kube.ObjectKeyFromObject(x), x); err != nil {
+		t.Fatal(err)
+	}
 	if x.Status.AtProvider.AppliedGeneration != x.GetGeneration() {
 		t.Fatalf("X's generation moved from %d to %d, want only the config edited",
 			x.Status.AtProvider.AppliedGeneration, x.GetGeneration())
