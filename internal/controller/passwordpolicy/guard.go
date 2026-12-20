@@ -77,8 +77,8 @@ func (e *external) checkSingleton(ctx context.Context, cr *v1alpha1.PasswordPoli
 // moved away and back bumps cr's generation, which Observe checks instead.
 // Records are kept to the second, so a write in the same second counts as
 // later, and the guard then decides who writes again. This ordering assumes
-// the clocks of the provider replicas agree to within a second; with more
-// skew a later write can be missed until the next resync.
+// the clocks of the provider replicas agree; a later write made within their
+// skew can go unseen until the next resync rewrites it.
 func (e *external) superseded(ctx context.Context, cr *v1alpha1.PasswordPolicy) (bool, error) {
 	others, err := e.peers(ctx, cr)
 	if err != nil {

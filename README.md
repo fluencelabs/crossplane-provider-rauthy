@@ -208,8 +208,8 @@ holds".
   other `PasswordPolicy` in the allowed namespace records a write to the same
   instance in the same second or later. Otherwise the next reconcile writes
   the whole policy again, if the guard below lets it. This ordering assumes
-  the clocks of the provider replicas agree to within a second; with more
-  skew a later write can be missed until the next resync. Any spec edit, such as
+  the clocks of the provider replicas agree; a later write made within their
+  skew can go unseen until the next resync rewrites it. Any spec edit, such as
   a `providerConfigRef` moved away and back, bumps the generation, so the
   resource writes again even when another `PasswordPolicy` wrote the instance
   meanwhile and has since been deleted or moved on. Without a spec edit the
