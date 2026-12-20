@@ -344,12 +344,14 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 // by a 4xx fails Update and replaces the record of the earlier write with one
 // of a write at this time that is not confirmed: Rauthy may have stored the
 // policy before failing. A 3xx counts too: the client refuses to follow its
-// Location, so the PUT is not replayed elsewhere, and it cannot tell what was
-// stored behind it. The resource stays due for another write.
+// Location, both a redirect that keeps the method (307, 308) and one that
+// would turn the PUT into a GET (303), so the write is not sent elsewhere,
+// and it cannot tell what was stored behind it. The resource stays due for
+// another write.
 func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
-		http.StatusTemporaryRedirect,
+		http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
 		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
 	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
