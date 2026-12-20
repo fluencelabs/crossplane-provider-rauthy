@@ -160,6 +160,13 @@ func TestSingletonGuard(t *testing.T) {
 				other.Spec.ProviderConfigReference.Kind = "ProviderConfig"
 			},
 		},
+		"older, records this backend, no providerConfigRef": {
+			other: newPolicy("rival", hour),
+			setup: func(h *harness, other *v1alpha1.PasswordPolicy) {
+				recorded(h, other)
+				other.Spec.ProviderConfigReference = nil
+			},
+		},
 		"older, another namespace, records this backend": {
 			other: newPolicy("rival", hour, func(cr *v1alpha1.PasswordPolicy) { cr.Namespace = "elsewhere" }),
 			setup: recorded,
