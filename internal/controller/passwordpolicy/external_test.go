@@ -343,8 +343,9 @@ func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps,
 // TestUpdateFailureRecordsAnUnconfirmedWrite: a PUT that fails other than
 // by a 4xx fails Update and replaces the record of the earlier write with one
 // of a write at this time that is not confirmed: Rauthy may have stored the
-// policy before failing. A redirect the client does not follow counts too.
-// The resource stays due for another write.
+// policy before failing. A 3xx counts too: the client does not follow it and
+// cannot tell what was stored behind it. The resource stays due for another
+// write.
 func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
@@ -379,10 +380,11 @@ func TestUpdateFailureRecordsAnUnconfirmedWrite(t *testing.T) {
 }
 
 // TestRefusedWriteKeepsTheRecord: a PUT Rauthy answers with a 4xx fails
-// Update and leaves status as it was: Rauthy checks the API key and the
-// payload before it stores anything, and the client makes one attempt, so
-// nothing was written. A resource that had recorded an earlier write keeps
-// that record; one that had none still has none.
+// Update and leaves status as it was: Rauthy almost always checks the API
+// key and the payload before it stores anything (a rare 400 after storing is
+// documented in the README), and the client makes one attempt. A resource
+// that had recorded an earlier write keeps that record; one that had none
+// still has none.
 func TestRefusedWriteKeepsTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
