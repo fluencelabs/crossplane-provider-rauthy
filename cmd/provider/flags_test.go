@@ -20,7 +20,8 @@ func TestParseFlags(t *testing.T) {
 		// names is what the error of a bad case must name, when set.
 		names string
 	}{
-		"defaults": {want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync}},
+		// The documented default, not the constant, so changing one alone fails.
+		"defaults": {want: passwordpolicy.Options{Resync: time.Hour}},
 		"resync 5m": {
 			args: []string{"--password-policy-resync=5m"},
 			want: passwordpolicy.Options{Resync: 5 * time.Minute},
