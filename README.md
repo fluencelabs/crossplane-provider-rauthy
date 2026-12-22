@@ -270,8 +270,12 @@ holds".
   `PasswordPolicy` objects in other namespaces are ignored, since they are
   never written. One provider process writes one `PasswordPolicy` at a time,
   so within it two cannot both pass the check before either has recorded its
-  write. Run more than one provider replica only with `--leader-election`;
-  without it each replica runs its own check. If the record is lost after a
+  write. So the provider refuses to start with `--password-policy-namespace`
+  but without `--leader-election`: two provider pods overlapping in a rollout
+  would each run their own check. After a restart or a rollout the new pod
+  waits for the old pod's lease to expire, up to about 60 seconds, and until
+  then the provider reconciles nothing, `Client` resources included; it then
+  resumes by itself. If the record is lost after a
   successful write (the status update conflicts), another `PasswordPolicy`
   may write once before the guard settles on one writer. The
   refusal does not name the other object; only the provider's log does, under
@@ -325,7 +329,13 @@ The password policy holds for every user of the Rauthy instance, and the
   error naming its namespace and the flag; without the flag, every
   `PasswordPolicy` is refused. A `PasswordPolicy` being deleted is let through
   in any namespace, so its finalizer can still be removed after the flag
-  changes.
+  changes. The namespace is a flag of the provider, not a field of the
+  `ClusterProviderConfig`: only the administrator who deploys the provider
+  sets it, and it assumes the usual one Rauthy per cluster. With several,
+  whoever may create a `PasswordPolicy` in the allowed namespace can write
+  the policy of every instance a `ClusterProviderConfig` names. The cost is
+  that changing it restarts the provider, and one value holds for every
+  config.
 - **Create rights on `passwordpolicies.rauthy.fluence.dev` stay admin-only**,
   in that namespace above all. Anyone who can create one there rewrites the
   password policy of the whole instance. Crossplane's RBAC manager can
@@ -667,7 +677,8 @@ The provider takes two flags for the password policy, set through a
 
 - `--password-policy-namespace` (default empty), the only namespace whose
   `PasswordPolicy` objects are written; empty refuses every one, and a value
-  that is not a namespace name stops the provider at startup;
+  that is not a namespace name, or one given without `--leader-election`,
+  stops the provider at startup;
 - `--password-policy-resync` (default `1h`), how long a written policy is
   trusted before it is written again.
 
@@ -686,6 +697,7 @@ spec:
             - name: package-runtime
               args:
                 - --password-policy-namespace=rauthy
+                - --leader-election
 ```
 
 Name it in the `Provider`'s `spec.runtimeConfigRef`.
