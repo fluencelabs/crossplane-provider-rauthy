@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,7 +90,7 @@ func parseFlags(args []string) (flags, error) {
 		Default(passwordpolicy.DefaultResync.String()).DurationVar(&f.passwordPolicyResync)
 	app.Flag("password-policy-namespace", "The only namespace whose PasswordPolicies are written to Rauthy; a "+
 		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy; "+
-		"a value that is not a namespace name is refused at startup.").
+		"a value that is not a namespace name, or one given without --leader-election, is refused at startup.").
 		Default("").StringVar(&f.passwordPolicyNamespace)
 	if _, err := app.Parse(args); err != nil {
 		return flags{}, err
@@ -101,6 +102,10 @@ func parseFlags(args []string) (flags, error) {
 		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
 			return flags{}, fmt.Errorf("--password-policy-namespace %q is not a namespace name: %s",
 				ns, strings.Join(errs, "; "))
+		}
+		if !f.leaderElection {
+			return flags{}, errors.New("--password-policy-namespace requires --leader-election: " +
+				"two provider pods overlapping in a rollout could both write the policy")
 		}
 	}
 	return f, nil
