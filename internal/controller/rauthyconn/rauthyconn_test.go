@@ -120,6 +120,8 @@ func TestShownErrorClassifies(t *testing.T) {
 		"wrong host":         {err: sent(&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: "10.0.3.7"}}), want: "TLSFailure"},
 		"unknown authority":  {err: sent(x509.UnknownAuthorityError{Cert: cert}), want: "TLSFailure"},
 		"not TLS":            {err: sent(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}), want: "TLSFailure"},
+		"expired":            {err: sent(x509.CertificateInvalidError{Cert: cert, Reason: x509.Expired}), want: "TLSFailure"},
+		"TLS alert":          {err: sent(tls.AlertError(42)), want: "TLSFailure"},
 		"not JSON":           {err: fmt.Errorf("decode PUT /password_policy response: %w", syntaxErr), want: "UndecodableResponse"},
 		"wrong JSON":         {err: fmt.Errorf("decode PUT /password_policy response: %w", typeErr), want: "UndecodableResponse"},
 		"unknown":            {err: sent(errors.New("broken pipe to 10.0.3.7:443")), want: "Unknown"},
