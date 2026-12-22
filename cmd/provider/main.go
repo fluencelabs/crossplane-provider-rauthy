@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
@@ -24,6 +25,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -86,13 +88,20 @@ func parseFlags(args []string) (flags, error) {
 		"is what undoes a change made in Rauthy.").
 		Default(passwordpolicy.DefaultResync.String()).DurationVar(&f.passwordPolicyResync)
 	app.Flag("password-policy-namespace", "The only namespace whose PasswordPolicies are written to Rauthy; a "+
-		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy.").
+		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy; "+
+		"a value that is not a namespace name is refused at startup.").
 		Default("").StringVar(&f.passwordPolicyNamespace)
 	if _, err := app.Parse(args); err != nil {
 		return flags{}, err
 	}
 	if f.passwordPolicyResync <= 0 {
 		return flags{}, fmt.Errorf("--password-policy-resync must be positive, got %s", f.passwordPolicyResync)
+	}
+	if ns := f.passwordPolicyNamespace; ns != "" {
+		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+			return flags{}, fmt.Errorf("--password-policy-namespace %q is not a namespace name: %s",
+				ns, strings.Join(errs, "; "))
+		}
 	}
 	return f, nil
 }

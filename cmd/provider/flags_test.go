@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,13 +9,16 @@ import (
 )
 
 // TestParseFlags: the PasswordPolicy flags reach the controller's options,
-// and a resync that is not positive is refused.
+// and a resync that is not positive is refused, as is a namespace that is not
+// a namespace name; an empty namespace is accepted.
 func TestParseFlags(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		args []string
 		want passwordpolicy.Options
 		bad  bool
+		// names is what the error of a bad case must name, when set.
+		names string
 	}{
 		"defaults": {want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync}},
 		"resync 5m": {
@@ -28,6 +32,20 @@ func TestParseFlags(t *testing.T) {
 			args: []string{"--password-policy-namespace=rauthy"},
 			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync, Namespace: "rauthy"},
 		},
+		"namespace empty": {
+			args: []string{"--password-policy-namespace="},
+			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync},
+		},
+		"namespace with uppercase": {
+			args:  []string{"--password-policy-namespace=Rauthy-System"},
+			bad:   true,
+			names: "--password-policy-namespace",
+		},
+		"namespace with a slash": {
+			args:  []string{"--password-policy-namespace=rauthy/system"},
+			bad:   true,
+			names: "--password-policy-namespace",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -36,6 +54,9 @@ func TestParseFlags(t *testing.T) {
 			if tc.bad {
 				if err == nil {
 					t.Fatalf("parseFlags(%q) = %+v, want an error", tc.args, f)
+				}
+				if !strings.Contains(err.Error(), tc.names) {
+					t.Errorf("parseFlags(%q) = %q, want it to name %s", tc.args, err, tc.names)
 				}
 				return
 			}

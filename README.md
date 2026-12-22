@@ -664,7 +664,8 @@ The provider takes two flags for the password policy, set through a
 `DeploymentRuntimeConfig`:
 
 - `--password-policy-namespace` (default empty), the only namespace whose
-  `PasswordPolicy` objects are written; empty refuses every one;
+  `PasswordPolicy` objects are written; empty refuses every one, and a value
+  that is not a namespace name stops the provider at startup;
 - `--password-policy-resync` (default `1h`), how long a written policy is
   trusted before it is written again.
 
