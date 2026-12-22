@@ -177,6 +177,51 @@ func TestLaterWriteSupersedes(t *testing.T) {
 	wantReady(t, y, "Y, which wrote A last", corev1.ConditionTrue)
 }
 
+// TestLaterWriteSupersedesWhereverItsWriterPoints: Y's later record of
+// instance A supersedes X's record of A whatever Y's providerConfigRef names
+// now: a config of another instance, a config that does not exist, or none.
+// A write stands until overwritten, so X reports neither up to date nor Ready.
+func TestLaterWriteSupersedesWhereverItsWriterPoints(t *testing.T) {
+	t.Parallel()
+	for name, moved := range map[string]func(*v1alpha1.PasswordPolicy){
+		"config of another instance": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.ProviderConfigReference.Name = "elsewhere"
+		},
+		"missing config": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.ProviderConfigReference.Name = "missing"
+		},
+		"no providerConfigRef": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.ProviderConfigReference = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			mustCreate(t, h.kube, providerConfig("elsewhere", h.f.srv.URL+"/b"))
+			x := newPolicy("x", time.Hour)
+			mustCreate(t, h.kube, x.DeepCopy())
+			h.mustUpdate(t, x)
+			save(t, h, x)
+			if !h.observe(t, x).ResourceUpToDate {
+				t.Fatal("X does not report up to date before Y records A")
+			}
+
+			h.clock.Step(time.Minute)
+			y := newPolicy("y", 0, moved)
+			mustCreate(t, h.kube, y.DeepCopy())
+			y.Status.Backend = x.Status.Backend
+			y.Status.AtProvider.AppliedAt = new(metav1.NewTime(h.clock.Now()))
+			save(t, h, y)
+
+			wantReady(t, x, "X before Observe", corev1.ConditionTrue)
+			if h.observe(t, x).ResourceUpToDate {
+				t.Error("X reports up to date, but Y recorded a later write to A")
+			}
+			wantReady(t, x, "X, superseded by Y", corev1.ConditionFalse)
+		})
+	}
+}
+
 // wantReady checks that cr's Ready condition has status, and that a False
 // one is Unavailable; who names cr in the failure.
 func wantReady(t *testing.T, cr *v1alpha1.PasswordPolicy, who string, status corev1.ConditionStatus) {
