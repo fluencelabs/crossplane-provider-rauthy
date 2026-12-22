@@ -35,7 +35,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          A ProviderConfigUsage records that a Client uses a ClusterProviderConfig.
+          A ProviderConfigUsage records that a managed resource, a Client or a
+          PasswordPolicy, uses a ClusterProviderConfig.
           Usages live in the namespace of the managed resource that created them.
         properties:
           apiVersion:
