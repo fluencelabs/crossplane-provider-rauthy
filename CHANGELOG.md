@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.3.0](https://github.com/fluencelabs/crossplane-provider-rauthy/compare/v0.2.0...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* add the PasswordPolicy API ([46f8c1a](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/46f8c1abd37a9a19a02b35e91d38af51d79d0913))
+* add the PasswordPolicy API ([b2c0c2f](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/b2c0c2fa712b1148fd7f7c95d8771ddfca5ad891))
+* **passwordpolicy:** require leader election ([85f9ed5](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/85f9ed524b5569ce44bfcceb653235a71b8f407e))
+* **passwordpolicy:** require leader election ([5dda111](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/5dda1112534648b6152ab2fe47aee2288a0beaed))
+* reconcile PasswordPolicy write-only ([681c3f9](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/681c3f9aadabc50d280a1503a6024833b97bf967))
+* reconcile PasswordPolicy write-only ([99bb01f](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/99bb01f57ae5734717162f8d9506d564edf95d8f))
+
+
+### Bug Fixes
+
+* admit only supported management policies on PasswordPolicy ([5186ae5](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/5186ae525940bcca0b651bd1a0e9479ec966a74d))
+* **apis:** restore the exported ClientGroupKind as deprecated ([b8197a9](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/b8197a9318166729076e47e94e8a615cdede3be0))
+* bump dependencies with known vulnerabilities ([0a7a916](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/0a7a916ca496a7f0e540ef9020e57552abf4b4cb))
+* bump dependencies with known vulnerabilities ([f2a2282](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/f2a2282904fe04530ff33395e395c84d865cc69b))
+* **client:** bound pending creation cleanup during deletion ([fdff472](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/fdff472e64a96f633282242d9767eec8cbfe4b98))
+* **client:** do not finalize a delete while a creation may still land ([a0ddad1](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/a0ddad181f6fab7c3373e43d3a347ffd94541cb8))
+* **client:** finish a pending delete only on a 404 seen after the wait ([b1f4d2c](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/b1f4d2c7f549e884300897290b2964400cc2b4da))
+* **client:** settle a pending delete by when the GET started ([c29d6d6](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/c29d6d64d87745f236a7f7bd62a6e658f0dcbf48))
+* derive a config's Rauthy instance the way Connect does ([3687a4c](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/3687a4c9619a0cbacfb454c8387ad30a6b69c82c))
+* distinguish route 404s from missing Rauthy clients ([00eca30](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/00eca304efcad937c4ca36c56ab955beffca58fd))
+* guard manual client cleanup and verify HTTP timeout ([e3e98ed](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/e3e98ed8794b2a51840ffec49717ae7339e5f20c))
+* let the older PasswordPolicy keep its backend ([56d4d20](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/56d4d20c2306a408e2161707a508a7609ff280ad))
+* make PasswordPolicy namespaced ([7931af0](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/7931af0441b9098397203751baf149febc3a0b80))
+* name a timeout or cancellation in the PasswordPolicy guard's unknown refusal ([6c6733a](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/6c6733ad4b5ad8ff4948b4fd252e30d0a5fcc20e))
+* **passwordpolicy:** distrust a write record across spec edits and unconfirmed writes ([3a283a8](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/3a283a8f4c08c853778105ba1fd123f7f103abeb))
+* **passwordpolicy:** forget the applied hash when the guard refuses a write ([1314053](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/1314053ae7105aeab21be9b4814c45a0158774dd))
+* **passwordpolicy:** keep Rauthy addresses out of write errors ([02a148d](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/02a148da0bc0393b9cd43a93255bf81aa6215385))
+* **passwordpolicy:** keep the earlier record when Rauthy refuses a write ([2dcc4cf](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/2dcc4cf49ddbbb197863210edfd6de986c6ee34c))
+* **passwordpolicy:** record a failed write as unconfirmed ([18a34ae](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/18a34ae75917b8f266532b779e9ba437a5100a2f))
+* **passwordpolicy:** trust a write record only while it is confirmed and the last one ([5276250](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/52762508d2f48ee2800be6ace00014c638ec655c))
+* **provider:** refuse a password-policy namespace that is not a namespace name ([35cc4c2](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/35cc4c260c13a8134365d8322608f7b544e03a31))
+* **rauthyconn:** classify a TLS alert from the server as a TLS failure ([bdea30f](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/bdea30f58f1e2388e716752cc50996eb83e180bd))
+* **rauthyconn:** keep an answer's message only under Rauthy's own error codes ([4686c15](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/4686c15882ec605b50c218dadd9642a254c01f90))
+* **rauthyconn:** point to the message or the code of an answer without a Rauthy code ([ee08622](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/ee086229637684cd492eaa296ebbdda5028e6366))
+* **rauthyconn:** point to the provider log only for a message it holds ([46c110a](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/46c110ac31a60314f6f76d7d5358288fced85bbc))
+* **rauthyconn:** report a missing or blank API key as a credentials error ([86e5c4a](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/86e5c4ace1814874a5726cd966d808a88684e446))
+* **rauthyconn:** show only Rauthy's own message from an answer ([6996954](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/69969549d5b559a3321222f310d2cd16d2ae6bc1))
+* **rauthyconn:** show Rauthy's error code in status, never its message ([055dd7c](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/055dd7c7a29b3342acd150c35bf02098c098dbe1))
+* refuse the management policies the PasswordPolicy CRD refuses ([a130249](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/a130249a41a51f2742fcd956b4b759677663cd0c))
+* require a post-expiry 404 for pending client deletion ([30c6674](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/30c6674744f9cd731955985f039fb135490dac18))
+* retain pending creation proof during deletion ([4ecbac1](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/4ecbac131a4505a058086be460c0b1620c4e850d))
+* settle pending deletion using GET start time ([7ed270a](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/7ed270a416a464fd0cdff46fb0b35129871ff644))
+* tell an unknown rival apart from a known one in the PasswordPolicy guard ([f3f9ab1](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/f3f9ab1935bf348798247aeea99010567db745e9))
+* track PasswordPolicy usage beside the namespaced resource ([f5d4564](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/f5d456413cdf3012831cd0c6d0362c5d7cb89a62))
+* write PasswordPolicies from one namespace and one writer at a time ([bd8c9aa](https://github.com/fluencelabs/crossplane-provider-rauthy/commit/bd8c9aa3aa1583cc0331bf8ebf6c42ce9034ebf0))
+
 ## [0.2.0](https://github.com/fluencelabs/crossplane-provider-rauthy/compare/v0.1.1...v0.2.0) (2026-11-17)
 
 
