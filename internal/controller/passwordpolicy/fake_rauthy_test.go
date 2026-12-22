@@ -47,6 +47,9 @@ type fakeRauthy struct {
 	// failPut, when set, is the status every PUT is answered with instead.
 	// A 3xx carries a Location pointing at redirectPath on this server.
 	failPut int
+	// failBody, when set, is the JSON body a failPut answer carries; the
+	// answer has no body otherwise.
+	failBody string
 	// redirected counts the requests that reached redirectPath.
 	redirected int
 	// emptyPut, when set, is the 2xx status every PUT is answered with, with
@@ -96,7 +99,11 @@ func (f *fakeRauthy) serve(w http.ResponseWriter, r *http.Request) {
 		if f.failPut >= 300 && f.failPut < 400 {
 			w.Header().Set("Location", redirectPath)
 		}
+		if f.failBody != "" {
+			w.Header().Set("Content-Type", "application/json")
+		}
 		w.WriteHeader(f.failPut)
+		_, _ = io.WriteString(w, f.failBody)
 	case r.Method == http.MethodPut:
 		hang = f.put(w, r)
 	default:

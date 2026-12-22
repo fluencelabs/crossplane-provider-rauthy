@@ -559,6 +559,58 @@ func TestRefusedWriteErrorIsRauthys(t *testing.T) {
 	}
 }
 
+// TestRefusedWriteHidesItsMessage: a 4xx whose body carries a message, under
+// one of Rauthy's codes or under none, as from a proxy in front of Rauthy,
+// stays a client error and is not recorded; Update's error keeps the status,
+// and the code when it is Rauthy's, but neither the message nor the host it
+// names, which only the provider log gets.
+func TestRefusedWriteHidesItsMessage(t *testing.T) {
+	t.Parallel()
+	// The host has no port: rauthy-go cuts a 400's message at its first colon.
+	const host = "rauthy-db.auth.svc.cluster.local"
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		// code is the error code Update's error keeps.
+		code string
+	}{
+		"Rauthy code with a message naming a host": {
+			status: http.StatusBadRequest,
+			body:   `{"error":"BadRequest","message":"cannot reach ` + host + ` for the policy"}`,
+			code:   "BadRequest",
+		},
+		"no code, a proxy's message naming a host": {
+			status: http.StatusForbidden,
+			body:   `{"message":"denied by the proxy in front of ` + host + `"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			cr := newPolicy("default", 0)
+			h.f.failPut, h.f.failBody = tc.status, tc.body
+			err := h.update(t, cr)
+			apiErr, ok := errors.AsType[*rauthy.APIError](err)
+			if !ok || apiErr.StatusCode != tc.status || apiErr.ErrorCode != tc.code || !rauthyconn.IsClientError(err) {
+				t.Fatalf("Update error = %v, want a client error with status %d and code %q", err, tc.status, tc.code)
+			}
+			for _, s := range []string{host, "cannot reach", "denied by the proxy"} {
+				if strings.Contains(err.Error(), s) {
+					t.Errorf("Update error %q names %q", err, s)
+				}
+			}
+			if !h.log.loggedContaining("error", host) {
+				t.Errorf("the provider log does not name %q", host)
+			}
+			unrecorded := v1alpha1.PasswordPolicyObservation{}
+			if cr.Status.Backend != "" || !reflect.DeepEqual(cr.Status.AtProvider, unrecorded) {
+				t.Errorf("a refused write was recorded: backend %q, atProvider %+v",
+					cr.Status.Backend, cr.Status.AtProvider)
+			}
+		})
+	}
+}
+
 // TestObserveListFails: when Observe cannot list PasswordPolicies to tell
 // whether another one wrote since, it fails, and a resource that was
 // Available is no longer.
