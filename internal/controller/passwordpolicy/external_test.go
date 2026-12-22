@@ -1,0 +1,510 @@
+package passwordpolicy_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	"github.com/fluencelabs/rauthy-go"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kube "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/crdadmit"
+)
+
+// TestUpdateWritesTheWholePolicy: the PUT carries every field, null for
+// each requirement the spec omits, and the write is recorded in status.
+func TestUpdateWritesTheWholePolicy(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Spec.ForProvider.ValidDays = new(int32(90))
+	})
+	h.mustUpdate(t, cr)
+
+	if n := h.f.count(http.MethodPut); n != 1 {
+		t.Fatalf("%d PUTs, want 1", n)
+	}
+	body := h.f.lastBody()
+	want := map[string]string{
+		"length_min": "12", "length_max": "64", "include_lower_case": "null", "include_upper_case": "null",
+		"include_digits": "1", "include_special": "null", "valid_days": "90", "not_recently_used": "null",
+	}
+	for _, k := range policyFields() {
+		if got := string(body[k]); got != want[k] {
+			t.Errorf("PUT body %s = %q, want %q", k, got, want[k])
+		}
+	}
+	if len(body) != len(want) {
+		t.Errorf("PUT body has %d keys, want %d: %v", len(body), len(want), body)
+	}
+
+	at := cr.Status.AtProvider
+	if !strings.HasPrefix(at.AppliedHash, "sha256:") || len(at.AppliedHash) != len("sha256:")+64 {
+		t.Errorf("appliedHash = %q, want sha256:<64 hex>", at.AppliedHash)
+	}
+	if at.AppliedAt == nil || !at.AppliedAt.Time.Equal(epoch) {
+		t.Errorf("appliedAt = %v, want %v", at.AppliedAt, epoch)
+	}
+	if at.Policy == nil || at.Policy.LengthMin != 12 || at.Policy.ValidDays == nil || *at.Policy.ValidDays != 90 {
+		t.Errorf("atProvider.policy = %+v, want the echoed policy", at.Policy)
+	}
+	if !strings.HasPrefix(cr.Status.Backend, "sha256:") {
+		t.Errorf("status.backend = %q, want the backend identity", cr.Status.Backend)
+	}
+	if c := ready(cr); c.Status != corev1.ConditionTrue {
+		t.Errorf("Ready = %v, want True", c)
+	}
+}
+
+// TestObserveUpToDate: a written policy is up to date while it is the
+// current spec, written to the current backend, less than resync ago.
+func TestObserveUpToDate(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		change func(h *harness, cr *v1alpha1.PasswordPolicy)
+		want   bool
+	}{
+		"just written": {change: func(*harness, *v1alpha1.PasswordPolicy) {}, want: true},
+		"just before resync": {
+			change: func(h *harness, _ *v1alpha1.PasswordPolicy) { h.clock.Step(testResync - time.Second) },
+			want:   true,
+		},
+		"resync elapsed": {
+			change: func(h *harness, _ *v1alpha1.PasswordPolicy) { h.clock.Step(testResync) },
+			want:   false,
+		},
+		"written in the future": {
+			change: func(h *harness, _ *v1alpha1.PasswordPolicy) { h.clock.Step(-time.Minute) },
+			want:   false,
+		},
+		"spec changed": {
+			change: func(_ *harness, cr *v1alpha1.PasswordPolicy) { cr.Spec.ForProvider.ValidDays = new(int32(30)) },
+			want:   false,
+		},
+		"requirement dropped": {
+			change: func(_ *harness, cr *v1alpha1.PasswordPolicy) { cr.Spec.ForProvider.IncludeDigits = nil },
+			want:   false,
+		},
+		"backend changed": {
+			change: func(h *harness, _ *v1alpha1.PasswordPolicy) {
+				pc := providerConfig("default", h.f.srv.URL+"/other")
+				if err := h.kube.Update(context.Background(), withVersion(h, pc)); err != nil {
+					panic(err)
+				}
+			},
+			want: false,
+		},
+		"never written": {
+			change: func(_ *harness, cr *v1alpha1.PasswordPolicy) {
+				cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{}
+			},
+			want: false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			cr := newPolicy("default", 0)
+			if o := h.observe(t, cr); !o.ResourceExists || o.ResourceUpToDate {
+				t.Fatalf("before the first write: %+v, want existing and not up to date", o)
+			}
+			h.mustUpdate(t, cr)
+			tc.change(h, cr)
+
+			o := h.observe(t, cr)
+			if !o.ResourceExists || o.ResourceUpToDate != tc.want {
+				t.Errorf("Observe = %+v, want existing and up to date %t", o, tc.want)
+			}
+			wantReady := corev1.ConditionFalse
+			if tc.want {
+				wantReady = corev1.ConditionTrue
+			}
+			if c := ready(cr); c.Status != wantReady {
+				t.Errorf("Ready = %v, want %s", c, wantReady)
+			}
+		})
+	}
+}
+
+func withVersion(h *harness, pc *v1alpha1.ClusterProviderConfig) *v1alpha1.ClusterProviderConfig {
+	cur := &v1alpha1.ClusterProviderConfig{}
+	if err := h.kube.Get(context.Background(), kube.ObjectKey{Name: pc.Name}, cur); err != nil {
+		panic(err)
+	}
+	pc.ResourceVersion = cur.ResourceVersion
+	return pc
+}
+
+// TestBackendChangeRewrites: after the config moves to another Rauthy, the
+// next write goes there and status records the new backend.
+func TestBackendChangeRewrites(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	h.mustUpdate(t, cr)
+	first := cr.Status.Backend
+
+	if err := h.kube.Update(context.Background(),
+		withVersion(h, providerConfig("default", h.f.srv.URL+"/other"))); err != nil {
+		t.Fatal(err)
+	}
+	h.mustUpdate(t, cr)
+	if cr.Status.Backend == first {
+		t.Error("status.backend did not change with the config's URL")
+	}
+	if o := h.observe(t, cr); !o.ResourceUpToDate {
+		t.Error("not up to date after writing to the new backend")
+	}
+}
+
+// TestEchoMismatch: when Rauthy applies something else than was sent, the
+// resource is not Available and names the fields, but is not rewritten on
+// every poll.
+func TestEchoMismatch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.f.echo = func(p rauthy.PasswordPolicy) rauthy.PasswordPolicy {
+		p.LengthMin, p.IncludeDigits = 10, nil
+		return p
+	}
+	cr := newPolicy("default", 0)
+	h.mustUpdate(t, cr)
+
+	const msg = "differs from the spec in lengthMin, includeDigits"
+	if c := ready(cr); c.Status != corev1.ConditionFalse || !strings.Contains(c.Message, msg) {
+		t.Errorf("after Update: Ready = %+v, want False naming the fields", c)
+	}
+	if p := cr.Status.AtProvider.Policy; p == nil || p.LengthMin != 10 || p.IncludeDigits != nil {
+		t.Errorf("atProvider.policy = %+v, want what Rauthy returned", p)
+	}
+	o := h.observe(t, cr)
+	if !o.ResourceUpToDate {
+		t.Error("Observe asks for another write of the same spec before resync")
+	}
+	if c := ready(cr); c.Status != corev1.ConditionFalse || !strings.Contains(c.Message, msg) {
+		t.Errorf("after Observe: Ready = %+v, want False naming the fields", c)
+	}
+}
+
+// TestRepeatedWriteIsIdentical: a resync sends the same body again.
+func TestRepeatedWriteIsIdentical(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	h.mustUpdate(t, cr)
+	first, hash := h.f.lastBody(), cr.Status.AtProvider.AppliedHash
+	h.clock.Step(testResync)
+	h.mustUpdate(t, cr)
+	a, _ := json.Marshal(first)
+	b, _ := json.Marshal(h.f.lastBody())
+	if string(a) != string(b) || cr.Status.AtProvider.AppliedHash != hash {
+		t.Errorf("resync wrote %s (hash %s), first write %s (hash %s)", b, cr.Status.AtProvider.AppliedHash, a, hash)
+	}
+	if !cr.Status.AtProvider.AppliedAt.Time.Equal(epoch.Add(testResync)) {
+		t.Errorf("appliedAt = %v, want the resync time", cr.Status.AtProvider.AppliedAt)
+	}
+}
+
+// TestManagementPoliciesMatchTheCRD: for every subset of the management
+// actions, in either order, Observe refuses exactly the sets the CRD's CEL
+// rules refuse, so no admitted resource fails at reconcile and no set the
+// controller handles is kept out by admission.
+func TestManagementPoliciesMatchTheCRD(t *testing.T) {
+	t.Parallel()
+	crd := filepath.Join("..", "..", "..", "package", "crds", "rauthy.fluence.dev_passwordpolicies.yaml")
+	s := crdadmit.Schema(t, crd)
+	actions := []xpv2.ManagementAction{
+		xpv2.ManagementActionAll,
+		xpv2.ManagementActionObserve,
+		xpv2.ManagementActionCreate,
+		xpv2.ManagementActionUpdate,
+		xpv2.ManagementActionLateInitialize,
+		xpv2.ManagementActionDelete,
+	}
+	h := newHarness(t)
+	for set := range 1 << len(actions) {
+		var p xpv2.ManagementPolicies
+		for i, a := range actions {
+			if set&(1<<i) != 0 {
+				p = append(p, a)
+			}
+		}
+		checkPolicies(t, h, s, p)
+		reversed := slices.Clone(p)
+		slices.Reverse(reversed)
+		checkPolicies(t, h, s, reversed)
+	}
+}
+
+// TestManagementPoliciesExpected: the sets the provider is meant to take are
+// admitted by the CRD and observed, and the rest are refused by both. The
+// exhaustive test above checks only that the two agree.
+func TestManagementPoliciesExpected(t *testing.T) {
+	t.Parallel()
+	crd := filepath.Join("..", "..", "..", "package", "crds", "rauthy.fluence.dev_passwordpolicies.yaml")
+	s := crdadmit.Schema(t, crd)
+	h := newHarness(t)
+	for _, tc := range []struct {
+		p    xpv2.ManagementPolicies
+		want bool
+	}{
+		{p: xpv2.ManagementPolicies{}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll, xpv2.ManagementActionAll}, want: true},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionLateInitialize,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate,
+			xpv2.ManagementActionCreate, xpv2.ManagementActionDelete,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionCreate,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionCreate,
+			xpv2.ManagementActionLateInitialize, xpv2.ManagementActionDelete,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionCreate,
+			xpv2.ManagementActionUpdate, xpv2.ManagementActionLateInitialize,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionDelete, xpv2.ManagementActionLateInitialize, xpv2.ManagementActionUpdate,
+			xpv2.ManagementActionCreate, xpv2.ManagementActionObserve,
+		}, want: true},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate, xpv2.ManagementActionDelete,
+		}},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate,
+			xpv2.ManagementActionLateInitialize, xpv2.ManagementActionDelete,
+		}},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionAll, xpv2.ManagementActionObserve}},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionObserve}},
+		{p: xpv2.ManagementPolicies{xpv2.ManagementActionUpdate}},
+		{p: xpv2.ManagementPolicies{
+			xpv2.ManagementActionObserve, xpv2.ManagementActionCreate,
+			xpv2.ManagementActionDelete, xpv2.ManagementActionLateInitialize,
+		}},
+	} {
+		if got := admitted(t, s, tc.p); got != tc.want {
+			t.Errorf("%v: CRD admits %t, want %t", tc.p, got, tc.want)
+		}
+		cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) { cr.Spec.ManagementPolicies = tc.p })
+		if _, err := h.connect(t, cr).Observe(context.Background(), cr); (err == nil) != tc.want {
+			t.Errorf("%v: Observe error = %v, want accepted %t", tc.p, err, tc.want)
+		}
+	}
+}
+
+// admitted tells whether the CRD schema s admits a PasswordPolicy with p.
+func admitted(t *testing.T, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) bool {
+	t.Helper()
+	listed := make([]any, len(p))
+	for i, a := range p {
+		listed[i] = string(a)
+	}
+	obj := map[string]any{
+		"apiVersion": "rauthy.fluence.dev/v1alpha1",
+		"kind":       "PasswordPolicy",
+		"metadata":   map[string]any{"name": "default", "namespace": "rauthy"},
+		"spec": map[string]any{
+			"forProvider":        map[string]any{"lengthMin": int64(8), "lengthMax": int64(128)},
+			"managementPolicies": listed,
+		},
+	}
+	return len(crdadmit.Validate(t, s, obj, nil)) == 0
+}
+
+// checkPolicies compares what the CRD and Observe say about p.
+func checkPolicies(t *testing.T, h *harness, s *apiextensionsv1.JSONSchemaProps, p xpv2.ManagementPolicies) {
+	t.Helper()
+	ok := admitted(t, s, p)
+	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) { cr.Spec.ManagementPolicies = p })
+	_, err := h.connect(t, cr).Observe(context.Background(), cr)
+	if ok != (err == nil) {
+		t.Errorf("%v: admitted %t, but Observe error = %v", p, ok, err)
+		return
+	}
+	if err == nil {
+		return
+	}
+	if !strings.Contains(err.Error(), "are not supported") {
+		t.Errorf("%v: error = %v, want it to say the policies are not supported", p, err)
+	}
+	if c := ready(cr); c.Status != corev1.ConditionFalse {
+		t.Errorf("%v: Ready = %v, want False", p, c)
+	}
+}
+
+// TestObserveListFails: when Observe cannot list PasswordPolicies to tell
+// whether another one wrote since, it fails, and a resource that was
+// Available is no longer.
+func TestObserveListFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	h.mustUpdate(t, cr)
+	if c := ready(cr); c.Status != corev1.ConditionTrue {
+		t.Fatalf("after Update: Ready = %v, want True", c)
+	}
+	h.intercept(
+		interceptor.Funcs{List: func(context.Context, kube.WithWatch, kube.ObjectList, ...kube.ListOption) error {
+			return errors.New("etcd is down")
+		}},
+	)
+	_, err := h.connect(t, cr).Observe(context.Background(), cr)
+	if err == nil || !strings.Contains(err.Error(), "cannot list PasswordPolicies") {
+		t.Errorf("Observe = %v, want it to say it cannot list PasswordPolicies", err)
+	}
+	if c := ready(cr); c.Status != corev1.ConditionFalse {
+		t.Errorf("Ready = %v, want False", c)
+	}
+}
+
+// TestConnectionSecretRefused: a PasswordPolicy publishes nothing, so asking
+// it to is an error rather than silently ignored.
+func TestConnectionSecretRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Spec.WriteConnectionSecretToReference = &xpv2.LocalSecretReference{Name: "policy"}
+	})
+	_, err := h.connect(t, cr).Observe(context.Background(), cr)
+	if err == nil || !strings.Contains(err.Error(), "writeConnectionSecretToRef is not supported") {
+		t.Fatalf("Observe error = %v, want writeConnectionSecretToRef refused", err)
+	}
+	if n := h.f.count(http.MethodPut); n != 0 {
+		t.Errorf("%d PUTs, want none", n)
+	}
+}
+
+// TestDeleteLeavesRauthyAlone: a deleted resource is gone as soon as it is
+// observed, without its config, its usage or any request to Rauthy.
+func TestDeleteLeavesRauthyAlone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0, func(cr *v1alpha1.PasswordPolicy) {
+		cr.Spec.ProviderConfigReference.Name = "gone"
+		now := metav1.NewTime(epoch)
+		cr.DeletionTimestamp = &now
+	})
+	e := h.connect(t, cr)
+	o, err := e.Observe(context.Background(), cr)
+	if err != nil || o.ResourceExists {
+		t.Fatalf("Observe = %+v, %v; want gone", o, err)
+	}
+	if _, err = e.Delete(context.Background(), cr); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if n := h.usage.n.Load(); n != 0 {
+		t.Errorf("usage tracked %d times while deleting, want none", n)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	if len(h.f.calls) != 0 {
+		t.Errorf("Rauthy saw %v, want nothing", h.f.calls)
+	}
+}
+
+// TestDeleteLeavesARefusedSpecAlone: a deleted resource whose spec Observe
+// would refuse is let go all the same, with no request to Rauthy: the spec of
+// a resource being deleted is never acted on.
+func TestDeleteLeavesARefusedSpecAlone(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]func(*v1alpha1.PasswordPolicy){
+		"writeConnectionSecretToRef set": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.WriteConnectionSecretToReference = &xpv2.LocalSecretReference{Name: "policy"}
+		},
+		"managementPolicies [Observe]": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			cr := newPolicy("default", 0, refused, func(cr *v1alpha1.PasswordPolicy) {
+				cr.DeletionTimestamp = new(metav1.NewTime(epoch))
+			})
+			o, err := h.connect(t, cr).Observe(context.Background(), cr)
+			if err != nil || o.ResourceExists {
+				t.Errorf("Observe = %+v, %v; want gone", o, err)
+			}
+			h.f.mu.Lock()
+			defer h.f.mu.Unlock()
+			if len(h.f.calls) != 0 {
+				t.Errorf("Rauthy saw %v, want nothing", h.f.calls)
+			}
+		})
+	}
+}
+
+// TestCreateRefused: Create is never called, since the policy always exists;
+// if it were, it does nothing.
+func TestCreateRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cr := newPolicy("default", 0)
+	_, err := h.connect(t, cr).Create(context.Background(), cr)
+	if err == nil || !strings.Contains(err.Error(), "a PasswordPolicy never creates") {
+		t.Errorf("Create error = %v, want it to say a PasswordPolicy never creates", err)
+	}
+	if n := h.f.count(http.MethodPut); n != 0 {
+		t.Errorf("%d PUTs, want none", n)
+	}
+}
+
+// TestConnectTracksUsage: Connect records the usage once.
+func TestConnectTracksUsage(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.connect(t, newPolicy("default", 0))
+	if n := h.usage.n.Load(); n != 1 {
+		t.Errorf("usage tracked %d times, want 1", n)
+	}
+}
+
+// TestUpdateEmptyEcho: a PUT answered 2xx without a body did not confirm the
+// policy Rauthy applied. The write is recorded with its time and backend, so
+// other PasswordPolicies see it, but without a hash or a policy, so the
+// resource retries.
+func TestUpdateEmptyEcho(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.f.emptyPut = status
+			cr := newPolicy("default", 0)
+			if err := h.update(t, cr); err == nil {
+				t.Fatal("Update succeeded on a PUT answered without the applied policy")
+			}
+			at := cr.Status.AtProvider
+			if at.AppliedHash != "" || at.Policy != nil {
+				t.Errorf("unconfirmed write recorded as confirmed: atProvider %+v", at)
+			}
+			recorded := at.AppliedAt != nil && at.AppliedAt.Time.Equal(epoch)
+			if !recorded || cr.Status.Backend != backendOf(t, h.f.srv.URL) {
+				t.Errorf("accepted write not recorded: atProvider %+v, backend %q", at, cr.Status.Backend)
+			}
+			if o := h.observe(t, cr); o.ResourceUpToDate {
+				t.Error("Observe reports up to date after an unconfirmed write")
+			}
+		})
+	}
+}

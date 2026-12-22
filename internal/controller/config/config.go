@@ -1,5 +1,6 @@
 // Package config reconciles ClusterProviderConfigs by accounting for their
-// usage, so a config cannot be deleted while a Client still uses it.
+// usage, so a config cannot be deleted while a managed resource still uses
+// it.
 package config
 
 import (

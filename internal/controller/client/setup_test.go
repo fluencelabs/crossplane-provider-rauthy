@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
 type timeoutTestUsageTracker struct{}
@@ -75,7 +76,7 @@ func TestConnectorConfiguresHTTPTimeout(t *testing.T) {
 	if timeout != wantTimeout {
 		t.Errorf("HTTP timeout = %s, want %s", timeout, wantTimeout)
 	}
-	if window := rauthyHTTPTimeout + creationQueueAllowance; window < timeout+minQueueAllowance {
+	if window := rauthyconn.HTTPTimeout + creationQueueAllowance; window < timeout+minQueueAllowance {
 		t.Errorf("pending creation window = %s, want at least %s", window, timeout+minQueueAllowance)
 	}
 }

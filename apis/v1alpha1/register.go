@@ -39,7 +39,8 @@ var (
 
 // Client type metadata.
 var (
-	ClientKind             = reflect.TypeFor[Client]().Name()
+	ClientKind = reflect.TypeFor[Client]().Name()
+	// Deprecated: use ClientGroupVersionKind.GroupKind().String(); kept for importers of v0.2.0.
 	ClientGroupKind        = schema.GroupKind{Group: Group, Kind: ClientKind}.String()
 	ClientGroupVersionKind = SchemeGroupVersion.WithKind(ClientKind)
 )
@@ -47,7 +48,6 @@ var (
 // PasswordPolicy type metadata.
 var (
 	PasswordPolicyKind             = reflect.TypeFor[PasswordPolicy]().Name()
-	PasswordPolicyGroupKind        = schema.GroupKind{Group: Group, Kind: PasswordPolicyKind}.String()
 	PasswordPolicyGroupVersionKind = SchemeGroupVersion.WithKind(PasswordPolicyKind)
 )
 

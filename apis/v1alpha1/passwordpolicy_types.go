@@ -104,6 +104,11 @@ type PasswordPolicyObservation struct {
 	// +optional
 	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
 
+	// AppliedGeneration is the metadata.generation of this object at the last
+	// write. The record is trusted only while the generation is unchanged.
+	// +optional
+	AppliedGeneration int64 `json:"appliedGeneration,omitempty"`
+
 	// Policy is the policy Rauthy returned in answer to the last write.
 	// +optional
 	Policy *PasswordPolicyValues `json:"policy,omitempty"`

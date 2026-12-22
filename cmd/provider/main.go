@@ -2,9 +2,11 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
@@ -23,6 +25,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,6 +36,7 @@ import (
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis"
 	rauthycontroller "github.com/fluencelabs/crossplane-provider-rauthy/internal/controller"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/passwordpolicy"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/version"
 )
 
@@ -52,9 +56,13 @@ type flags struct {
 	enableManagementPolicies bool
 	enableChangeLogs         bool
 	changelogsSocketPath     string
+	passwordPolicyResync     time.Duration
+	passwordPolicyNamespace  string
 }
 
-func parseFlags() flags {
+// parseFlags reads the provider's command line from args, without the
+// program name.
+func parseFlags(args []string) (flags, error) {
 	var f flags
 	app := kingpin.New(filepath.Base(os.Args[0]), "Crossplane provider for Rauthy.").DefaultEnvars()
 	app.Flag("debug", "Run with debug logging.").Short('d').BoolVar(&f.debug)
@@ -75,12 +83,37 @@ func parseFlags() flags {
 	app.Flag("changelogs-socket-path", "Path of the change logs socket, if enabled.").
 		Default("/var/run/changelogs/changelogs.sock").
 		Envar("CHANGELOGS_SOCKET_PATH").StringVar(&f.changelogsSocketPath)
-	kingpin.MustParse(app.Parse(os.Args[1:]))
-	return f
+	app.Flag("password-policy-resync", "How long a PasswordPolicy written to Rauthy is trusted before it is "+
+		"written again with an unchanged spec. Rauthy does not let an API key read the policy, so this rewrite "+
+		"is what undoes a change made in Rauthy.").
+		Default(passwordpolicy.DefaultResync.String()).DurationVar(&f.passwordPolicyResync)
+	app.Flag("password-policy-namespace", "The only namespace whose PasswordPolicies are written to Rauthy; a "+
+		"PasswordPolicy in any other namespace is refused. Empty, the default, refuses every PasswordPolicy; "+
+		"a value that is not a namespace name is refused at startup.").
+		Default("").StringVar(&f.passwordPolicyNamespace)
+	if _, err := app.Parse(args); err != nil {
+		return flags{}, err
+	}
+	if f.passwordPolicyResync <= 0 {
+		return flags{}, fmt.Errorf("--password-policy-resync must be positive, got %s", f.passwordPolicyResync)
+	}
+	if ns := f.passwordPolicyNamespace; ns != "" {
+		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+			return flags{}, fmt.Errorf("--password-policy-namespace %q is not a namespace name: %s",
+				ns, strings.Join(errs, "; "))
+		}
+	}
+	return f, nil
+}
+
+// passwordPolicyOptions is how the PasswordPolicy controller is configured.
+func (f flags) passwordPolicyOptions() passwordpolicy.Options {
+	return passwordpolicy.Options{Resync: f.passwordPolicyResync, Namespace: f.passwordPolicyNamespace}
 }
 
 func main() {
-	f := parseFlags()
+	f, err := parseFlags(os.Args[1:])
+	kingpin.FatalIfError(err, "Cannot parse the command line")
 
 	zl := zap.New(zap.UseDevMode(f.debug))
 	log := logging.NewLogrLogger(zl.WithName("crossplane-provider-rauthy"))
@@ -96,7 +129,10 @@ func main() {
 	o := controllerOptions(f, log)
 
 	kingpin.FatalIfError(customresourcesgate.Setup(mgr, o), "Cannot set up the CRD gate controller")
-	kingpin.FatalIfError(rauthycontroller.SetupGated(mgr, o), "Cannot set up the Rauthy controllers")
+	kingpin.FatalIfError(
+		rauthycontroller.SetupGated(mgr, o, f.passwordPolicyOptions()),
+		"Cannot set up the Rauthy controllers",
+	)
 	kingpin.FatalIfError(mgr.Start(ctrl.SetupSignalHandler()), "Cannot start controller manager")
 }
 

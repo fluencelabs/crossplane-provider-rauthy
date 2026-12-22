@@ -8,88 +8,51 @@ import (
 	"sync/atomic"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/ratelimiter"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluencelabs/crossplane-provider-rauthy/apis/v1alpha1"
+	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/mrsetup"
 	"github.com/fluencelabs/crossplane-provider-rauthy/internal/controller/rauthyconn"
 )
 
-// rauthyHTTPTimeout is also the request budget used when settling pending creates.
-const rauthyHTTPTimeout = rauthyconn.HTTPTimeout
-
-// Allow another request budget for Rauthy's queue after a caller times out.
-const creationQueueAllowance = rauthyHTTPTimeout
+// Allow another request budget for Rauthy's queue after a caller times out:
+// rauthyconn.HTTPTimeout is also the request budget used when settling
+// pending creates.
+const creationQueueAllowance = rauthyconn.HTTPTimeout
 
 // SetupGated adds the Client controller once its CRD is present.
 func SetupGated(mgr ctrl.Manager, o controller.Options) error {
-	o.Gate.Register(func() {
-		if err := Setup(mgr, o); err != nil {
-			panic(fmt.Errorf("cannot set up the Client controller: %w", err))
-		}
-	}, v1alpha1.ClientGroupVersionKind)
-	return nil
+	return mrsetup.SetupGated(mgr, o, kind(), Setup)
+}
+
+// kind is how the Client controller is built.
+func kind() mrsetup.Kind {
+	return mrsetup.Kind{
+		GroupVersionKind: v1alpha1.ClientGroupVersionKind,
+		Object:           &v1alpha1.Client{},
+		List:             &v1alpha1.ClientList{},
+	}
 }
 
 // Setup adds a controller that reconciles Client managed resources.
 func Setup(mgr ctrl.Manager, o controller.Options) error {
-	name := managed.ControllerName(v1alpha1.ClientGroupKind)
-
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.Client{}, ClientIDIndex,
 		IndexClientID); err != nil {
 		return fmt.Errorf("cannot index Clients by recorded client id: %w", err)
 	}
 
-	log := o.Logger.WithValues("controller", name)
-	opts := append(ReconcilerOptions(&Connector{
+	k := kind()
+	return mrsetup.Setup(mgr, o, k, ReconcilerOptions(&Connector{
 		Kube:   mgr.GetClient(),
 		Reader: mgr.GetAPIReader(),
 		Usage:  resource.NewProviderConfigUsageTracker(mgr.GetClient(), &v1alpha1.ProviderConfigUsage{}),
-		Logger: log,
-	}),
-		managed.WithLogger(log),
-		managed.WithPollInterval(o.PollInterval),
-		//nolint:staticcheck // crossplane-runtime has not moved to the new events API yet.
-		managed.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name))),
-	)
-	if o.Features.Enabled(feature.EnableBetaManagementPolicies) {
-		opts = append(opts, managed.WithManagementPolicies())
-	}
-	if o.Features.Enabled(feature.EnableAlphaChangeLogs) {
-		opts = append(opts, managed.WithChangeLogger(o.ChangeLogOptions.ChangeLogger))
-	}
-	if o.MetricOptions != nil {
-		opts = append(opts, managed.WithMetricRecorder(o.MetricOptions.MRMetrics))
-		if o.MetricOptions.MRStateMetrics != nil {
-			rec := statemetrics.NewMRStateRecorder(
-				mgr.GetClient(), o.Logger, o.MetricOptions.MRStateMetrics, &v1alpha1.ClientList{},
-				o.MetricOptions.PollStateMetricInterval,
-			)
-			if err := mgr.Add(rec); err != nil {
-				return fmt.Errorf("cannot register the Client state metrics recorder: %w", err)
-			}
-		}
-	}
-
-	r := managed.NewReconciler(mgr, resource.ManagedKind(v1alpha1.ClientGroupVersionKind), opts...)
-
-	if err := ctrl.NewControllerManagedBy(mgr).
-		Named(name).
-		WithOptions(o.ForControllerRuntime()).
-		WithEventFilter(resource.DesiredStateChanged()).
-		For(&v1alpha1.Client{}).
-		Complete(ratelimiter.NewReconciler(name, r, o.GlobalRateLimiter)); err != nil {
-		return fmt.Errorf("cannot build the Client controller: %w", err)
-	}
-	return nil
+		Logger: mrsetup.Logger(o, k),
+	})...)
 }
 
 // ReconcilerOptions are the options every Client reconciler is built with;
@@ -104,9 +67,6 @@ func ReconcilerOptions(c *Connector) []managed.ReconcilerOption {
 	}
 }
 
-// UsageTracker records that a managed resource uses its provider config.
-type UsageTracker = rauthyconn.UsageTracker
-
 // Connector builds an external client from a Client's ClusterProviderConfig.
 type Connector struct {
 	// Kube is the manager's (cached) client.
@@ -116,7 +76,7 @@ type Connector struct {
 	// nil, which is only right for a client that has no cache. When Reader
 	// is set, Kube must index Clients by ClientIDIndex.
 	Reader kube.Reader
-	Usage  UsageTracker
+	Usage  rauthyconn.UsageTracker
 	// Logger receives what only the provider's operator may see, such as
 	// which Client holds a record that blocks another one. Nil discards it.
 	Logger logging.Logger

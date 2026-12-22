@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -118,10 +117,7 @@ func NewExternal(
 	issuer string,
 	proofKey rauthy.Secret,
 ) managed.TypedExternalClient[*v1alpha1.Client] {
-	backend, err := rauthyconn.BackendIdentity(c.BaseURL().Reveal())
-	if err != nil {
-		panic(err) // rauthy.New accepted this URL, so it parses.
-	}
+	backend := rauthyconn.BackendIdentity(c.BaseURL().Reveal())
 	return newExternal(c, status, reader, nil, issuer, backend, proofKey, &atomic.Bool{})
 }
 
@@ -271,7 +267,7 @@ func (e *external) clearStaleMarker(ctx context.Context, cr *v1alpha1.Client, lo
 // settleAbsentCreation requires a 404 from a GET started after the request
 // budget and queue allowance for the last POST attempt.
 func (e *external) settleAbsentCreation(ctx context.Context, cr *v1alpha1.Client, lookupStarted time.Time) error {
-	deadline := cr.Status.Ownership.CreatedAt.Add(rauthyHTTPTimeout + creationQueueAllowance)
+	deadline := cr.Status.Ownership.CreatedAt.Add(rauthyconn.HTTPTimeout + creationQueueAllowance)
 	if lookupStarted.IsZero() || !lookupStarted.After(deadline) {
 		return errCreationPending
 	}
@@ -377,7 +373,8 @@ func (e *external) createFailed(ctx context.Context, cr *v1alpha1.Client, id str
 	if getErr != nil || got == nil {
 		return fmt.Errorf("cannot create Rauthy client %q: %w", id, postErr)
 	}
-	if isClientError(postErr) {
+	// A 4xx: the request was understood and refused, so nothing was created.
+	if rauthyconn.IsClientError(postErr) {
 		o, _, err := e.finishCreation(ctx, cr, got)
 		if err != nil {
 			return err
@@ -509,13 +506,6 @@ func diffMessage(fields []string) string {
 		return ""
 	}
 	return "fields differ from the spec: " + strings.Join(fields, ", ")
-}
-
-// isClientError reports whether err is a 4xx answer from Rauthy: the request
-// was understood and refused, so nothing was created.
-func isClientError(err error) bool {
-	apiErr, ok := errors.AsType[*rauthy.APIError](err)
-	return ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError
 }
 
 // checkRecordID refuses a record that names an id other than the external
