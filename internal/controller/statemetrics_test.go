@@ -73,8 +73,7 @@ func TestStateMetricsCountEveryManagedKind(t *testing.T) {
 	}
 	// The manager is never started, and its mapper is static, so nothing
 	// dials this address. Controller names are checked across the process,
-	// and -count=N re-runs and TestSetupGatedRegistersEveryManagedKind's
-	// ClusterProviderConfig controller build the same names in it.
+	// and a -count=N re-run builds the same ones again.
 	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
 		Scheme:         scheme,
 		Metrics:        metricsserver.Options{BindAddress: "0"},
