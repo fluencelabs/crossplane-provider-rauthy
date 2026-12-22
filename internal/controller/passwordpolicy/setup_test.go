@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	kube "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -36,12 +35,18 @@ func (m manager) GetAPIReader() kube.Reader { return m.reader }
 // TestConnectorReadsUncached: the Connector Setup builds reads the guard's
 // PasswordPolicies and configs through the manager's uncached reader, so a
 // write another reconcile recorded a moment ago is seen, and it keeps the
-// allowed namespace and resync interval of the Options.
+// allowed namespace and resync interval of the Options and the logger it is
+// given, the provider log the refusals point to.
 func TestConnectorReadsUncached(t *testing.T) {
 	t.Parallel()
 	m := manager{client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}
 	po := passwordpolicy.Options{Namespace: "rauthy", Resync: 7 * time.Minute}
-	c := passwordpolicy.NewConnector(m, po, logging.NewNopLogger())
+	// A pointer, unlike the nop logger, is told apart from any other logger.
+	log := &recordedLog{}
+	c := passwordpolicy.NewConnector(m, po, log)
+	if c.Logger != log {
+		t.Error("Connector.Logger is not the logger it was given")
+	}
 	if c.Reader != m.reader {
 		t.Error("Connector.Reader is not the manager's API reader")
 	}
