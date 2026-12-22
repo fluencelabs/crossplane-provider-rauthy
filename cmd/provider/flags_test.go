@@ -44,6 +44,10 @@ func TestParseFlags(t *testing.T) {
 			bad:   true,
 			names: "--leader-election",
 		},
+		"leader election alone": {
+			args: []string{"--leader-election"},
+			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync},
+		},
 		"namespace empty": {
 			args: []string{"--password-policy-namespace="},
 			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync},

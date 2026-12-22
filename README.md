@@ -272,7 +272,10 @@ holds".
   so within it two cannot both pass the check before either has recorded its
   write. So the provider refuses to start with `--password-policy-namespace`
   but without `--leader-election`: two provider pods overlapping in a rollout
-  would each run their own check. If the record is lost after a
+  would each run their own check. After a restart or a rollout the new pod
+  waits for the old pod's lease to expire, up to about 60 seconds, and until
+  then the provider reconciles nothing, `Client` resources included; it then
+  resumes by itself. If the record is lost after a
   successful write (the status update conflicts), another `PasswordPolicy`
   may write once before the guard settles on one writer. The
   refusal does not name the other object; only the provider's log does, under
@@ -328,8 +331,11 @@ The password policy holds for every user of the Rauthy instance, and the
   in any namespace, so its finalizer can still be removed after the flag
   changes. The namespace is a flag of the provider, not a field of the
   `ClusterProviderConfig`: only the administrator who deploys the provider
-  sets it, and a cluster has one Rauthy. The cost is that changing it
-  restarts the provider, and one value holds for every config.
+  sets it, and it assumes the usual one Rauthy per cluster. With several,
+  whoever may create a `PasswordPolicy` in the allowed namespace can write
+  the policy of every instance a `ClusterProviderConfig` names. The cost is
+  that changing it restarts the provider, and one value holds for every
+  config.
 - **Create rights on `passwordpolicies.rauthy.fluence.dev` stay admin-only**,
   in that namespace above all. Anyone who can create one there rewrites the
   password policy of the whole instance. Crossplane's RBAC manager can

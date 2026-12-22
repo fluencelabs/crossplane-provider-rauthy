@@ -150,8 +150,15 @@ func newManager(f flags) ctrl.Manager {
 	kingpin.FatalIfError(apis.AddToScheme(scheme), "Cannot add Rauthy APIs to scheme")
 	kingpin.FatalIfError(apiextensionsv1.AddToScheme(scheme), "Cannot add CustomResourceDefinition to scheme")
 
+	mgr, err := ctrl.NewManager(ratelimiter.LimitRESTConfig(cfg, f.maxReconcileRate), managerOptions(f, scheme))
+	kingpin.FatalIfError(err, "Cannot create controller manager")
+	return mgr
+}
+
+// managerOptions are the options of the controller manager over scheme.
+func managerOptions(f flags, scheme *runtime.Scheme) ctrl.Options {
 	lease, renew := leaseDuration, renewDeadline
-	mgr, err := ctrl.NewManager(ratelimiter.LimitRESTConfig(cfg, f.maxReconcileRate), ctrl.Options{
+	return ctrl.Options{
 		Scheme: scheme,
 		Cache: cache.Options{
 			SyncPeriod: &f.syncInterval,
@@ -172,9 +179,7 @@ func newManager(f flags) ctrl.Manager {
 		LeaderElectionResourceLock: resourcelock.LeasesResourceLock,
 		LeaseDuration:              &lease,
 		RenewDeadline:              &renew,
-	})
-	kingpin.FatalIfError(err, "Cannot create controller manager")
-	return mgr
+	}
 }
 
 // clientOptions keeps Secrets out of the manager's cache. The provider reads

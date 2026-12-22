@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -84,5 +85,36 @@ func TestSecretsBypassTheCache(t *testing.T) {
 	}
 	if n := served.Load(); n != 1 {
 		t.Errorf("the API server answered %d Secret reads, want 1", n)
+	}
+}
+
+// TestManagerOptionsLeaderElection: --leader-election reaches the manager,
+// which then elects a leader over the provider's own Lease; without it the
+// manager elects none.
+func TestManagerOptionsLeaderElection(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		args []string
+		want bool
+	}{
+		"default":           {},
+		"--leader-election": {args: []string{"--leader-election"}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, err := parseFlags(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := managerOptions(f, runtime.NewScheme())
+			if o.LeaderElection != tc.want {
+				t.Errorf("LeaderElection = %t, want %t", o.LeaderElection, tc.want)
+			}
+			if o.LeaderElectionID != "crossplane-leader-election-provider-rauthy" ||
+				o.LeaderElectionResourceLock != resourcelock.LeasesResourceLock {
+				t.Errorf("leader election over %s %q, want the provider's Lease",
+					o.LeaderElectionResourceLock, o.LeaderElectionID)
+			}
+		})
 	}
 }
