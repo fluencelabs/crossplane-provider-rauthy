@@ -422,6 +422,38 @@ func TestDeleteLeavesRauthyAlone(t *testing.T) {
 	}
 }
 
+// TestDeleteLeavesARefusedSpecAlone: a deleted resource whose spec Observe
+// would refuse is let go all the same, with no request to Rauthy: the spec of
+// a resource being deleted is never acted on.
+func TestDeleteLeavesARefusedSpecAlone(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]func(*v1alpha1.PasswordPolicy){
+		"writeConnectionSecretToRef set": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.WriteConnectionSecretToReference = &xpv2.LocalSecretReference{Name: "policy"}
+		},
+		"managementPolicies [Observe]": func(cr *v1alpha1.PasswordPolicy) {
+			cr.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			cr := newPolicy("default", 0, refused, func(cr *v1alpha1.PasswordPolicy) {
+				cr.DeletionTimestamp = new(metav1.NewTime(epoch))
+			})
+			o, err := h.connect(t, cr).Observe(context.Background(), cr)
+			if err != nil || o.ResourceExists {
+				t.Errorf("Observe = %+v, %v; want gone", o, err)
+			}
+			h.f.mu.Lock()
+			defer h.f.mu.Unlock()
+			if len(h.f.calls) != 0 {
+				t.Errorf("Rauthy saw %v, want nothing", h.f.calls)
+			}
+		})
+	}
+}
+
 // TestCreateRefused: Create is never called, since the policy always exists;
 // if it were, it does nothing.
 func TestCreateRefused(t *testing.T) {
