@@ -26,9 +26,14 @@ func TestParseFlags(t *testing.T) {
 			args: []string{"--password-policy-resync=5m"},
 			want: passwordpolicy.Options{Resync: 5 * time.Minute},
 		},
-		"resync 0":              {args: []string{"--password-policy-resync=0s"}, bad: true},
-		"resync negative":       {args: []string{"--password-policy-resync=-1m"}, bad: true},
-		"resync not a duration": {args: []string{"--password-policy-resync=soon"}, bad: true},
+		"resync 0": {
+			args: []string{"--password-policy-resync=0s"}, bad: true, names: "--password-policy-resync",
+		},
+		"resync negative": {
+			args: []string{"--password-policy-resync=-1m"}, bad: true, names: "--password-policy-resync",
+		},
+		// kingpin's parse error names no flag, only the value it could not read.
+		"resync not a duration": {args: []string{"--password-policy-resync=soon"}, bad: true, names: `"soon"`},
 		"namespace": {
 			args: []string{"--password-policy-namespace=rauthy"},
 			want: passwordpolicy.Options{Resync: passwordpolicy.DefaultResync, Namespace: "rauthy"},
