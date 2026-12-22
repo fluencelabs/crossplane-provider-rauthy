@@ -125,6 +125,13 @@ func (e *external) Update(ctx context.Context, cr *v1alpha1.PasswordPolicy) (man
 		cr.Status.AtProvider = v1alpha1.PasswordPolicyObservation{}
 	}
 	if err := e.checkSingleton(ctx, cr); err != nil {
+		// Observe asked for this write because the record no longer tells
+		// what the instance holds, perhaps because another resource wrote it
+		// since. Once that resource is gone nothing else would tell, so the
+		// hash is forgotten and the write is made when the guard allows it.
+		// The instance and the time of the write stay, so the guard still
+		// orders cr among the others.
+		cr.Status.AtProvider.AppliedHash = ""
 		return managed.ExternalUpdate{}, err
 	}
 	want := request(&cr.Spec.ForProvider)

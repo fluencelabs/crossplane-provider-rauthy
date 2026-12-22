@@ -291,7 +291,9 @@ holds".
   `PasswordPolicy` config for one Rauthy at the same URL. The guard also sees
   only `PasswordPolicy` objects in this cluster: another cluster, another
   provider or a person writing the same Rauthy's policy is not detected
-  either.
+  either. A `PasswordPolicy` the guard refuses forgets what it wrote, so once
+  the refusal lifts it writes its policy again rather than trust one another
+  `PasswordPolicy` may have replaced.
 - **Moving to another Rauthy.** Pointing the config at another instance
   writes the policy there at the next reconcile; the old instance keeps the
   policy it has.
